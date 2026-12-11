@@ -5,6 +5,32 @@ All notable changes to `@consilioweb/payload-spellcheck` will be documented in t
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **`GET /api/spellcheck/dictionary` no longer returns the author's account.** `addedBy` was
+  populated with access control bypassed, so any caller allowed to use the plugin received the whole
+  user document of whoever had added a word: fields protected by field-level access, sessions and,
+  depending on the Payload version, the API key. The documents that account links to (organisation,
+  tenant…) came with it, as deep as the site's `defaultDepth`, protected fields included. It is now
+  `{ id, name, email }` (`name` and `email` are `null` when unavailable), or `null` for a word
+  without an author. Words carry only `id`, `word`, `createdAt` and `addedBy`: `updatedAt` is no
+  longer returned. No schema change.
+- **`addedBy` can no longer be written through the REST or GraphQL API** of
+  `spellcheck-dictionary`. A caller allowed to use the plugin could point a word at any account, one
+  that never added a word included, and the list then returned that account's whole user document,
+  with the same fields and linked documents as above, not only its name and email. The word could be
+  deleted afterwards. Only `POST /api/spellcheck/dictionary` now chooses the author: the caller. A word
+  created through the collection API has none; duplicating a word keeps the original author or none,
+  depending on the Payload version.
+- **After upgrading**, if anyone you do not trust as an administrator could ever use the plugin:
+  any signed-in account on 0.12.0 or earlier (published as `@consilioweb/spellcheck`), a custom
+  `access` option, or a second auth collection on 0.15.0 or earlier. Regenerate the API keys and any
+  other secret stored on **every account** of the `users` collection, administrators first, **and in
+  the documents those accounts link to** (organisation, tenant…). Do not limit this to the authors
+  listed in the dictionary: an account could be read this way and leave no word behind.
+
 ## [0.18.1] - 2026-09-29
 
 Maintenance release. No change to the plugin's runtime code, options or schema: nothing to migrate.

@@ -603,7 +603,8 @@ call, not on a timer.
 ### Dictionary
 
 ```json
-// GET  → { "words": [{ "id": "1", "word": "typescript", "addedBy": {...}, "createdAt": "…" }], "count": 1 }
+// GET  → { "words": [{ "id": "1", "word": "typescript", "addedBy": { "id": "7", "name": "Ada", "email": "ada@example.com" }, "createdAt": "…" }], "count": 1 }
+//        `addedBy` is null for a word without an author; no other account field is returned.
 
 // POST → { "added": ["typescript"], "skipped": [], "count": 1 }
 { "word": "TypeScript" }
@@ -644,7 +645,8 @@ or fixes.
 `lastChecked`. Payload timestamps are disabled on this collection.
 
 **`spellcheck-dictionary` fields** — `word` (text, unique, indexed, max 100, lower-cased on save),
-`addedBy` (relationship to `users`).
+`addedBy` (relationship to `users`, chosen by `POST /api/spellcheck/dictionary` only: the
+collection's REST and GraphQL API cannot set it).
 
 **Scope** — `word` is `unique: true` at the level of the whole Payload instance. The dictionary is
 therefore shared by every collection and every site served by that instance: adding `Dupont` once
