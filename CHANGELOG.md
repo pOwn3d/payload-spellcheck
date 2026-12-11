@@ -21,6 +21,15 @@ No schema change: nothing to migrate.
   no longer stops anything.
 - **Scan failures are visible in the dashboard**, with the latest reason. `/status` gains
   `lastFailure` and `failedCollections`, and `averageScore` is `null` when every check failed.
+- **Words are no longer glued** around line breaks, tabs, quotes and nested lists.
+- **Blocks inside rich text are checked** and can be corrected. Documents with such content have
+  new offsets: run a bulk scan to refresh the stored results.
+- **A cut, refused or unreadable Claude answer is a failure** instead of "no issue", and the answer
+  is read even when a thinking block comes first.
+
+### Added
+
+- `claudeModel` option. The default model is unchanged.
 
 ### Changed
 

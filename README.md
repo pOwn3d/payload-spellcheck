@@ -225,6 +225,7 @@ spellcheckPlugin({
 
   enableAiFallback: false,
   anthropicApiKey: process.env.ANTHROPIC_API_KEY,
+  // claudeModel: 'claude-haiku-4-5-20251001', // default
 
   // ── Access control ─────────────────────────────────
 
@@ -248,6 +249,7 @@ spellcheckPlugin({
 | `endpointBasePath` | `string` | `'/spellcheck'` | Base path of the REST endpoints. See the caveat below |
 | `enableAiFallback` | `boolean` | `false` | Enable the Claude semantic pass |
 | `anthropicApiKey` | `string` | — | Anthropic API key, required when `enableAiFallback` is on |
+| `claudeModel` | `string` | `'claude-haiku-4-5-20251001'` | Model ID used by the semantic pass |
 | `skipRules` | `string[]` | `[]` | Rule IDs to skip — **added** to the default list |
 | `skipCategories` | `string[]` | `[]` | Categories to skip — **added** to the default list |
 | `overrideDefaultSkipRules` | `string[]` | — | Replaces the default rule list instead of stacking on it. `[]` disables default rule filtering |
@@ -328,6 +330,9 @@ Text is extracted by walking the document in this order, each part contributing 
 2. `hero.richText` — Lexical JSON
 3. the configured `contentField` — Lexical JSON
 4. `layout[]` — each block's rich text, plain text fields and nested columns
+
+Inside rich text, the fields of blocks and inline blocks are checked and corrected like those of
+layout blocks, and line breaks, tabs, quotes and nested lists keep words apart.
 
 Code blocks are skipped, as are values that look like IDs, URLs or dates. Each segment records how
 much leading whitespace the trim removed, so a correction lands on the character the offset really
@@ -421,12 +426,14 @@ the badge and the stored score never disagree.
 ### Claude (optional)
 
 With `enableAiFallback: true` and an `anthropicApiKey`, the extracted text (truncated to 8 000
-characters) is also sent to `claude-haiku-4-5-20251001` for semantic issues only: inconsistent tone,
+characters) is also sent to `claude-haiku-4-5-20251001` (change it with `claudeModel`) for semantic
+issues only: inconsistent tone,
 contradictions, awkward phrasing, missing words. Results carry `source: 'claude'`, a category among
 `COHERENCE`, `TONE`, `PHRASING`, `MISSING_WORD`, and a `ruleId` of `CLAUDE_<category>`.
 
 Claude enriches the LanguageTool result — it never replaces it. A Claude failure is logged and
-skipped; only a LanguageTool failure fails the request.
+skipped; only a LanguageTool failure fails the request. An answer that is cut (`max_tokens`, set to
+2 048), refused or holds no JSON array counts as a failure, not as "no issue".
 
 Two guardrails apply to that pass, because the analysed text is document content and therefore
 untrusted (a contributor without publish rights, an import, a syndicated feed):

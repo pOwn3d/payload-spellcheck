@@ -5,83 +5,36 @@
 
 import type { Payload } from 'payload'
 import type { SpellCheckPluginConfig } from '../types.js'
-import { extractAllTextFromDocWithSources, type TextSegment } from '../engine/lexicalParser.js'
-import { type LexicalNode, SKIP_TYPES, PLAIN_TEXT_KEYS } from '../engine/shared.js'
+import {
+  collectLexicalPieces,
+  extractAllTextFromDocWithSources,
+  type TextSegment,
+} from '../engine/lexicalParser.js'
+import { type LexicalNode, PLAIN_TEXT_KEYS } from '../engine/shared.js'
 
 // ─── Offset-based Lexical tree fix ──────────────────────────────────────
 
 function fixInLexicalTree(
-  node: LexicalNode | LexicalNode[] | null | undefined,
+  data: LexicalNode,
   targetOffset: number,
   targetLength: number,
   replacement: string,
-  currentPos: number,
-  depth = 0,
-  maxDepth = 50,
-): { fixed: boolean; chars: number } {
-  if (!node || depth > maxDepth) return { fixed: false, chars: 0 }
-
-  if (Array.isArray(node)) {
-    let chars = 0
-    for (const item of node) {
-      const r = fixInLexicalTree(item, targetOffset, targetLength, replacement, currentPos + chars, depth + 1, maxDepth)
-      chars += r.chars
-      if (r.fixed) return { fixed: true, chars }
+): boolean {
+  let pos = 0
+  for (const piece of collectLexicalPieces(data)) {
+    if (targetOffset < pos + piece.text.length) {
+      const at = targetOffset - pos
+      // Refuse a separator, and a span that reaches past its piece: slice()
+      // would silently clamp, replacing less than intended and leaving the tail
+      // of the match behind in the next node (duplicated word). Better to fail
+      // than to corrupt — the caller reports success: false.
+      if (!piece.write || at + targetLength > piece.text.length) return false
+      piece.write(piece.text.slice(0, at) + replacement + piece.text.slice(at + targetLength))
+      return true
     }
-    return { fixed: false, chars }
+    pos += piece.text.length
   }
-
-  if (typeof node !== 'object') return { fixed: false, chars: 0 }
-
-  if (node.type && SKIP_TYPES.has(node.type)) return { fixed: false, chars: 0 }
-
-  if (node.type === 'text' && typeof node.text === 'string') {
-    const nodeStart = currentPos
-    const nodeEnd = currentPos + node.text.length
-
-    if (targetOffset >= nodeStart && targetOffset < nodeEnd) {
-      const posInNode = targetOffset - nodeStart
-      // Refuse spans that reach past this text node: slice() would silently
-      // clamp, replacing less than intended and leaving the tail of the match
-      // behind in the next node (duplicated word). Better to fail than to
-      // corrupt — the caller reports success: false.
-      if (posInNode + targetLength > node.text.length) {
-        return { fixed: false, chars: node.text.length }
-      }
-      node.text = node.text.slice(0, posInNode) + replacement + node.text.slice(posInNode + targetLength)
-      return { fixed: true, chars: node.text.length }
-    }
-
-    return { fixed: false, chars: node.text.length }
-  }
-
-  if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'listitem') {
-    let chars = 0
-    for (const child of node.children || []) {
-      const r = fixInLexicalTree(child, targetOffset, targetLength, replacement, currentPos + chars, depth + 1, maxDepth)
-      chars += r.chars
-      if (r.fixed) return { fixed: true, chars: chars + 1 }
-    }
-    chars += 1
-    return { fixed: false, chars }
-  }
-
-  let chars = 0
-  if (Array.isArray(node.children)) {
-    for (const child of node.children) {
-      const r = fixInLexicalTree(child, targetOffset, targetLength, replacement, currentPos + chars, depth + 1, maxDepth)
-      chars += r.chars
-      if (r.fixed) return { fixed: true, chars }
-    }
-  }
-
-  if (node.root) {
-    const r = fixInLexicalTree(node.root, targetOffset, targetLength, replacement, currentPos + chars, depth + 1, maxDepth)
-    chars += r.chars
-    if (r.fixed) return { fixed: true, chars }
-  }
-
-  return { fixed: false, chars }
+  return false
 }
 
 // ─── Offset-based fix using unified extraction ──────────────────────────
@@ -131,8 +84,7 @@ function applyFixToSegment(
       return { fixed: true, modifiedField: 'title' }
     }
     case 'lexical': {
-      const r = fixInLexicalTree(source.data, localOffset, targetLength, replacement, 0)
-      return r.fixed
+      return fixInLexicalTree(source.data, localOffset, targetLength, replacement)
         ? { fixed: true, modifiedField: source.topField }
         : { fixed: false, modifiedField: null }
     }
@@ -146,72 +98,32 @@ function applyFixToSegment(
 
 // ─── Legacy fallback ────────────────────────────────────────────────────
 
-function legacyApplyToLexical(
-  node: LexicalNode | LexicalNode[] | null | undefined,
-  original: string,
-  replacement: string,
-  state: { done: boolean },
-): boolean {
-  if (!node || state.done) return false
-
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      if (state.done) break
-      if (legacyApplyToLexical(item, original, replacement, state)) return true
-    }
-    return false
-  }
-
-  if (typeof node !== 'object') return false
-
-  if (node.type === 'text' && typeof node.text === 'string') {
-    if (!state.done && node.text.includes(original)) {
-      node.text = node.text.replace(original, replacement)
-      state.done = true
-      return true
-    }
-  }
-
-  if (Array.isArray(node.children)) {
-    for (const child of node.children) {
-      if (state.done) break
-      if (legacyApplyToLexical(child, original, replacement, state)) return true
-    }
-  }
-
-  if (node.root && !state.done) {
-    if (legacyApplyToLexical(node.root, original, replacement, state)) return true
-  }
-
-  return false
+function legacyApplyToLexical(data: LexicalNode, original: string, replacement: string): boolean {
+  const piece = collectLexicalPieces(data).find((p) => p.write && p.text.includes(original))
+  if (!piece) return false
+  piece.write!(piece.text.replace(original, replacement))
+  return true
 }
 
 function legacyApplyInObject(
   obj: unknown,
   original: string,
   replacement: string,
-  state: { done: boolean },
   depth = 0,
 ): boolean {
-  if (!obj || typeof obj !== 'object' || state.done || depth > 10) return false
+  if (!obj || typeof obj !== 'object' || depth > 10) return false
 
   if (Array.isArray(obj)) {
-    for (const item of obj) {
-      if (state.done) break
-      if (legacyApplyInObject(item, original, replacement, state, depth + 1)) return true
-    }
-    return false
+    return obj.some((item) => legacyApplyInObject(item, original, replacement, depth + 1))
   }
 
   const record = obj as Record<string, unknown>
 
   for (const [key, value] of Object.entries(record)) {
-    if (state.done) break
-
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       const v = value as Record<string, unknown>
       if (v.root && typeof v.root === 'object') {
-        if (legacyApplyToLexical(value as LexicalNode, original, replacement, state)) return true
+        if (legacyApplyToLexical(value as LexicalNode, original, replacement)) return true
         continue
       }
     }
@@ -219,13 +131,12 @@ function legacyApplyInObject(
     if (typeof value === 'string' && value.includes(original)) {
       if (PLAIN_TEXT_KEYS.has(key)) {
         record[key] = value.replace(original, replacement)
-        state.done = true
         return true
       }
     }
 
     if (typeof value === 'object' && value !== null) {
-      if (legacyApplyInObject(value, original, replacement, state, depth + 1)) return true
+      if (legacyApplyInObject(value, original, replacement, depth + 1)) return true
     }
   }
 
@@ -245,22 +156,22 @@ function legacyFixSubstring(
   }
 
   if (docClone.hero?.richText) {
-    const state = { done: false }
-    const fixed = legacyApplyToLexical(docClone.hero.richText, original, replacement, state)
-    if (fixed) return { fixed: true, modifiedField: 'hero' }
+    if (legacyApplyToLexical(docClone.hero.richText, original, replacement)) {
+      return { fixed: true, modifiedField: 'hero' }
+    }
   }
 
   if (docClone[contentField]) {
-    const state = { done: false }
-    const fixed = legacyApplyToLexical(docClone[contentField], original, replacement, state)
-    if (fixed) return { fixed: true, modifiedField: contentField }
+    if (legacyApplyToLexical(docClone[contentField], original, replacement)) {
+      return { fixed: true, modifiedField: contentField }
+    }
   }
 
   if (Array.isArray(docClone.layout)) {
     for (const block of docClone.layout) {
-      const state = { done: false }
-      const fixed = legacyApplyInObject(block, original, replacement, state)
-      if (fixed) return { fixed: true, modifiedField: 'layout' }
+      if (legacyApplyInObject(block, original, replacement)) {
+        return { fixed: true, modifiedField: 'layout' }
+      }
     }
   }
 

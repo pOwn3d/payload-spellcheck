@@ -8,6 +8,7 @@ import type { SpellCheckIssue, SpellCheckPluginConfig } from '../types.js'
 import { englishLanguageName } from './language.js'
 
 const ANTHROPIC_API = 'https://api.anthropic.com/v1/messages'
+const DEFAULT_MODEL = 'claude-haiku-4-5-20251001'
 const DEFAULT_REQUEST_TIMEOUT = 60_000
 const DEFAULT_MAX_TEXT_LENGTH = 8_000
 
@@ -18,8 +19,13 @@ const DEFAULT_MAX_TEXT_LENGTH = 8_000
 const FENCE_TAG = /<\s*\/?\s*document_to_proofread(?:\s[^>]*)?\s*>/gi
 
 interface ClaudeResponse {
-  content: Array<{ type: string; text: string }>
+  /** A thinking block may come before the text block */
+  content?: Array<{ type: string; text?: string }>
+  stop_reason?: string | null
 }
+
+/** Any other reason (cut at max_tokens, refusal…) means the answer is not one */
+const COMPLETE_STOP_REASONS = new Set(['end_turn', 'stop_sequence'])
 
 interface ClaudeIssue {
   message: string
@@ -99,7 +105,7 @@ ${fencedText}
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
-        model: 'claude-haiku-4-5-20251001',
+        model: config?.claudeModel || DEFAULT_MODEL,
         max_tokens: 2048,
         messages: [
           { role: 'user', content: prompt },
@@ -117,14 +123,28 @@ ${fencedText}
     }
 
     const data = (await response.json()) as ClaudeResponse
-    const responseText = data.content?.[0]?.text || '[]'
+
+    // An answer that cannot be read is a failure, never "no issue found".
+    const unusable = (reason: string): ClaudeOutcome => {
+      logger?.error(`[spellcheck] ${reason}`)
+      return { ok: false, reason }
+    }
+
+    if (data.stop_reason && !COMPLETE_STOP_REASONS.has(data.stop_reason)) {
+      return unusable(`Claude answer incomplete (stop_reason: ${data.stop_reason})`)
+    }
+
+    const responseText = (data.content ?? [])
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text ?? '')
+      .join('')
 
     // Extract JSON array from response
     const jsonMatch = responseText.match(/\[[\s\S]*\]/)
-    if (!jsonMatch) return { ok: true, issues: [] }
+    if (!jsonMatch) return unusable('Claude answer holds no JSON array')
 
     const parsed: unknown = JSON.parse(jsonMatch[0])
-    if (!Array.isArray(parsed)) return { ok: true, issues: [] }
+    if (!Array.isArray(parsed)) return unusable('Claude answer holds no JSON array')
 
     const issues = parsed.filter(
       (i): i is ClaudeIssue =>

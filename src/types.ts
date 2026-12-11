@@ -75,6 +75,8 @@ export interface SpellCheckPluginConfig {
   enableAiFallback?: boolean
   /** Anthropic API key for Claude fallback */
   anthropicApiKey?: string
+  /** Claude model ID used by the semantic pass (default: 'claude-haiku-4-5-20251001') */
+  claudeModel?: string
 
   /** LanguageTool rule IDs to skip — ADDED to the default skip list */
   skipRules?: string[]
