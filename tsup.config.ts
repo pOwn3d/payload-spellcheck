@@ -48,6 +48,8 @@ export default defineConfig([
       'src/i18n.ts',
       'src/types.ts',
     ],
+    // ESM only, like @payloadcms/ui which these files import.
+    format: ['esm'],
     bundle: false,
     clean: false,
     onSuccess: async () => {
@@ -74,6 +76,7 @@ export default defineConfig([
   {
     ...sharedConfig,
     entry: { views: 'src/views.ts' },
+    format: ['esm'],
     clean: false,
   },
 ])

@@ -43,7 +43,7 @@ import { createAfterDeleteHook } from './hooks/afterDeleteCleanup.js'
  * same:
  *
  *  - Executing the statement needs a raw client with a SYNCHRONOUS `exec()`.
- *    `@payloadcms/db-sqlite` (the supported peer floor is ^3.79.1) builds its
+ *    `@payloadcms/db-sqlite` (the supported peer floor is ^3.90.0) builds its
  *    client with `createClient` from `@libsql/client`, whose surface is
  *    `execute()` / `executeMultiple()`. `db.pool` does not exist there, and
  *    `db.drizzle.session.client` is that same libsql client. So on every

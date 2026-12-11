@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Schema change only if your admin collection (`admin.user`) is not `users`** — see the migration
 note below. Otherwise nothing to migrate.
 
+### Requirements raised
+
+- `payload`, `@payloadcms/next`, `@payloadcms/ui`: `^3.90.0` (was `^3.79.1`). Releases below carry
+  published critical and high advisories.
+- `next` is now declared, as an optional peer: 15 as Payload accepts it, or `>=16.4.1 <17`.
+- `react`: `^19.0.1 || ^19.1.2 || ^19.2.1`. React 18 was announced but `@payloadcms/ui` already
+  required 19.
+- Node: `>=20.9.0` (was `>=18`).
+- `./client` and `./views` are ES modules only. The CommonJS build of `./client` did not load.
+
 ### Migration
 
 `spellcheck-dictionary.addedBy` now points at your admin collection. If you have **both** another
@@ -84,6 +94,11 @@ the words are kept): they are `users` ids, which would be read as ids of the adm
   retried. A check may now wait for its turn.
 - The dashboard and the sidebar field link to languagetool.org, and the README states that the
   public API forbids automated requests.
+
+### Development
+
+- Vitest 4; lockfile refreshed and two more pnpm overrides (`dompurify`, `undici` kept on 7).
+- The package is only published from a version tag.
 
 ## [0.18.1] - 2026-09-29
 
