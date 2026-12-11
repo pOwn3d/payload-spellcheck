@@ -7,10 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-No schema change: nothing to migrate.
+**Schema change only if your admin collection (`admin.user`) is not `users`** — see the migration
+note below. Otherwise nothing to migrate.
+
+### Migration
+
+`spellcheck-dictionary.addedBy` now points at your admin collection. If you have **both** another
+admin collection and a `users` collection, run `payload migrate:create`, then empty the old authors
+before `payload migrate` (`UPDATE spellcheck_dictionary SET added_by_id = NULL;` on SQL databases;
+the words are kept): they are `users` ids, which would be read as ids of the admin collection.
 
 ### Changed
 
+- **On a localized site, only the default locale is checked and corrected.** A save in another
+  locale is ignored, `/validate` (with an `id`), `/fix` and `/fix-all` answer `400` there, and a
+  scan reads the default locale. Results stored from another locale are replaced by a new bulk scan.
 - **`/validate`, `/fix`, `/fix-all` and `/bulk` follow the permissions of your collections.** An
   account allowed by `access` now reads and changes only what its own collection and field access
   allow. A scan reports a collection it may not read as failed.
@@ -28,6 +39,8 @@ No schema change: nothing to migrate.
 - **`spellcheck-uninstall` removes only its own call** from a plugins array.
 - **Both scripts exit with code 1 instead of announcing a success** when a step did not happen.
 - **A manual `DROP TABLE` is no longer advised on SQLite**: it breaks edit locks and deletions.
+- **Payload starts when there is no `users` collection**: the dictionary follows `admin.user`.
+- **Saving a translation no longer replaces the result of the default locale.**
 - **A refused correction is shown as such.** The dashboard and the sidebar keep the issue and give the
   reason instead of removing it.
 - **The screens no longer undo a correction.** They show the issues as `/fix` re-aligned them instead

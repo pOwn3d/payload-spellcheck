@@ -6,11 +6,15 @@
 import type { CollectionAfterChangeHook } from 'payload'
 import type { SpellCheckPluginConfig } from '../types.js'
 import { recheckDocument } from '../utils/recheck.js'
+import { otherLocale } from '../utils/locale.js'
 
 /**
  * Should this save be skipped?
  *
- * Two loops to break:
+ * A save made in another locale than the default one is left alone: its text
+ * would replace the result of the default locale (see utils/locale.ts).
+ *
+ * And two loops to break:
  *  - `context.skipSpellcheck` — set by our own /fix and /fix-all writes, which
  *    would otherwise fire a fresh LanguageTool request per corrected word.
  *  - autosave — the editor autosaves while typing; each tick used to ship the
@@ -21,6 +25,7 @@ import { recheckDocument } from '../utils/recheck.js'
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function shouldSkip(context: any, req: any): boolean {
   if (context?.skipSpellcheck || req?.context?.skipSpellcheck) return true
+  if (otherLocale(req)) return true
   const autosave = req?.query?.autosave
   return autosave === true || autosave === 'true'
 }

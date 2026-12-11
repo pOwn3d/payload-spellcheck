@@ -15,6 +15,7 @@ import { applyFix } from './fixCore.js'
 import { recheckDocument } from '../utils/recheck.js'
 import { createAccessGuard } from './access.js'
 import { asCaller, isForbidden } from './callerAccess.js'
+import { refuseOtherLocale } from '../utils/locale.js'
 
 export interface FixAllResult {
   /** Number of fixes successfully applied */
@@ -35,6 +36,9 @@ export function createFixAllHandler(
     try {
       // RBAC: check access (default: admin only)
       if (!guard.isAllowed(req)) return guard.forbidden()
+
+      const refused = refuseOtherLocale(req)
+      if (refused) return refused
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const body = await (req as any).json().catch(() => ({}))

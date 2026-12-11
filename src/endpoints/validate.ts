@@ -14,6 +14,7 @@ import { deletionMark } from '../utils/upsertResult.js'
 import { buildCheckResult, saveCheckResult } from '../utils/storeResult.js'
 import { createAccessGuard } from './access.js'
 import { asCaller } from './callerAccess.js'
+import { refuseOtherLocale } from '../utils/locale.js'
 
 /** Maximum text length accepted for validation (characters) */
 const MAX_TEXT_LENGTH = 50_000
@@ -67,6 +68,9 @@ export function createValidateHandler(
         // Direct text check (no doc lookup)
         textToCheck = rawText
       } else if (id && collection) {
+        const refused = refuseOtherLocale(req)
+        if (refused) return refused
+
         // Input validation
         if (typeof collection !== 'string' || !collection.trim()) {
           return Response.json({ error: 'collection must be a non-empty string' }, { status: 400 })

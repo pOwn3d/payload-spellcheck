@@ -180,10 +180,13 @@ export const spellcheckPlugin =
     }
 
     // 2. Add SpellCheckResults + SpellCheckDictionary collections
+    // Plugins run before Payload fills in `admin.user`: pick it as Payload will.
+    const adminCollection =
+      incomingConfig.admin?.user ?? incomingConfig.collections?.find((c) => c.auth)?.slug ?? 'users'
     config.collections = [
       ...(config.collections || []),
       createSpellCheckResultsCollection(pluginConfig),
-      createSpellCheckDictionaryCollection(pluginConfig),
+      createSpellCheckDictionaryCollection(pluginConfig, adminCollection),
     ]
 
     // 3. Add API endpoints (with per-endpoint rate limiting)

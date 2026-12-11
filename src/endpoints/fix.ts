@@ -14,6 +14,7 @@ import { applyFix } from './fixCore.js'
 import { realignStoredResult } from '../utils/realignIssues.js'
 import { createAccessGuard } from './access.js'
 import { isForbidden } from './callerAccess.js'
+import { refuseOtherLocale } from '../utils/locale.js'
 
 export function createFixHandler(
   pluginConfig: SpellCheckPluginConfig,
@@ -23,6 +24,9 @@ export function createFixHandler(
     try {
       // RBAC: check access (default: admin only)
       if (!guard.isAllowed(req)) return guard.forbidden()
+
+      const refused = refuseOtherLocale(req)
+      if (refused) return refused
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const body = await (req as any).json()

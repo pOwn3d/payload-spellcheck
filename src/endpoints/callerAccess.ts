@@ -6,13 +6,16 @@
  */
 
 import type { PayloadRequest } from 'payload'
+import { defaultLocaleOf } from '../utils/locale.js'
 
 /**
  * Local API options for a call made for `req`'s user. Without a request there is
- * no user, so the collection's rules apply to an anonymous caller.
+ * no user, so the collection's rules apply to an anonymous caller. On a
+ * localized site the content is the default locale's, whatever `req` asked for.
  */
 export function asCaller(req: PayloadRequest | undefined) {
-  return { req, user: req?.user, overrideAccess: false as const }
+  const locale = defaultLocaleOf(req)
+  return { req, user: req?.user, overrideAccess: false as const, ...(locale ? { locale } : {}) }
 }
 
 /** True for Payload's refusal of an operation, as opposed to a failure. */

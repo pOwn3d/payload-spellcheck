@@ -10,6 +10,8 @@ import { createAccessGuard, type AccessGuardRequest } from '../endpoints/access.
 
 export function createSpellCheckDictionaryCollection(
   pluginConfig?: SpellCheckPluginConfig,
+  /** Auth collection of the admin accounts, which are the ones adding words */
+  adminCollection = 'users',
 ): CollectionConfig {
   // Same gate as the endpoints — see SpellCheckResults for the rationale.
   // The dictionary silences spellcheck findings, so write access to it is a way
@@ -56,7 +58,7 @@ export function createSpellCheckDictionaryCollection(
       {
         name: 'addedBy',
         type: 'relationship',
-        relationTo: 'users',
+        relationTo: adminCollection,
         admin: {
           description: 'User who added this word',
         },

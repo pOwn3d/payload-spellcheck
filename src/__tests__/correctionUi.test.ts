@@ -18,6 +18,8 @@ type Any = any
 const editor = {
   modified: false,
   saving: false,
+  /** Set on a localized site: the locale the document is edited in */
+  locale: undefined as string | undefined,
   reset: vi.fn(async (_data: unknown) => {}),
   setData: vi.fn(),
   setLastUpdateTime: vi.fn(),
@@ -33,8 +35,10 @@ vi.mock('@payloadcms/ui', () => ({
   useForm: () => ({ reset: editor.reset }),
   useFormModified: () => editor.modified,
   useFormBackgroundProcessing: () => editor.saving,
+  useLocale: () => (editor.locale ? { code: editor.locale } : {}),
 }))
 
+const { createValidateHandler } = await import('../endpoints/validate.js')
 const { SpellCheckField } = await import('../components/SpellCheckField.js')
 const { SpellCheckDashboard } = await import('../components/SpellCheckDashboard.js')
 
@@ -77,8 +81,15 @@ const payload = {
   create: async ({ data }: Any) => data,
 }
 
-const server = (handler: Any, body: unknown) =>
-  handler({ user: { id: 1, role: 'admin' }, payload, headers: new Headers(), json: async () => body })
+/** `locale` comes from `?locale=`, on a site whose default locale is French. */
+const server = (handler: Any, body: unknown, locale?: string) =>
+  handler({
+    user: { id: 1, role: 'admin' },
+    payload: locale ? { ...payload, config: { localization: { defaultLocale: 'fr' } } } : payload,
+    locale,
+    headers: new Headers(),
+    json: async () => body,
+  })
 
 const pageText = () => page.content.root.children[0].children[0].text
 
@@ -96,7 +107,7 @@ beforeEach(() => {
     lastChecked: '2026-01-01T00:00:00.000Z',
   }
   requests = []
-  Object.assign(editor, { modified: false, saving: false })
+  Object.assign(editor, { modified: false, saving: false, locale: undefined })
   editor.reset.mockClear()
   editor.setData.mockClear()
   editor.setLastUpdateTime.mockClear()
@@ -112,7 +123,12 @@ beforeEach(() => {
         if (method === 'PATCH') Object.assign(stored, body)
         return Response.json(url.includes('/9') ? structuredClone(stored) : { docs: [structuredClone(stored)] })
       }
-      if (url === '/api/spellcheck/fix') return server(createFixHandler({ collections: ['pages'] }), body)
+      const { pathname, searchParams } = new URL(url, 'http://admin.test')
+      const locale = searchParams.get('locale') ?? undefined
+      if (pathname === '/api/spellcheck/fix') return server(createFixHandler({ collections: ['pages'] }), body, locale)
+      if (pathname === '/api/spellcheck/validate') {
+        return server(createValidateHandler({ collections: ['pages'] }), body, locale)
+      }
       if (url.startsWith('/api/pages/1')) return Response.json(structuredClone(page))
       if (url === '/api/spellcheck/collections') return Response.json({ collections: ['pages'] })
       if (url === '/api/spellcheck/status') return Response.json({ status: 'idle' })
@@ -271,5 +287,28 @@ describe('the form open next to the sidebar field', () => {
 
     expect((await screen.findByRole('alert')).textContent).toMatch(/[Rr]echargez|[Rr]eload/)
     expect(editor.reset).not.toHaveBeenCalled()
+  })
+})
+
+describe('the sidebar field on a localized site', () => {
+  beforeEach(() => {
+    editor.locale = 'en'
+  })
+
+  it('says why "Corriger" does nothing from another locale', async () => {
+    await openField()
+    clickFix()
+
+    expect((await screen.findByRole('alert')).textContent).toContain('default locale ("fr")')
+    expect(pageText()).toBe(TEXT)
+    expect(screen.getByText('Faute : developement')).toBeTruthy()
+  })
+
+  it('says why "Vérifier" does nothing from another locale', async () => {
+    await openField()
+    fireEvent.click(screen.getByRole('button', { name: 'Vérifier' }))
+
+    expect(await screen.findByText(/default locale \("fr"\)/)).toBeTruthy()
+    expect(patches()).toEqual([])
   })
 })

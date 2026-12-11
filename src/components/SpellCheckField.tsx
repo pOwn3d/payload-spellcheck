@@ -12,7 +12,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 // @ts-ignore — peer dependency
-import { useDocumentInfo, useForm, useFormBackgroundProcessing, useFormModified } from '@payloadcms/ui'
+import { useDocumentInfo, useForm, useFormBackgroundProcessing, useFormModified, useLocale } from '@payloadcms/ui'
 import { IssueCard } from './IssueCard.js'
 import type { SpellCheckIssue, SpellCheckResult } from '../types.js'
 import type { ReadabilityResult } from '../engine/readability.js'
@@ -149,6 +149,9 @@ const SpellCheckFieldInner: React.FC = () => {
   const { reset } = useForm()
   const modified = useFormModified()
   const autosaving = useFormBackgroundProcessing()
+  // Sent with the requests so the server knows which locale is being edited
+  const locale: string | undefined = useLocale()?.code
+  const inLocale = locale ? `?locale=${encodeURIComponent(locale)}` : ''
   const t = useSpellcheckI18n()
   const [fixError, setFixError] = useState<string | null>(null)
   const [result, setResult] = useState<SpellCheckResult | null>(null)
@@ -204,7 +207,7 @@ const SpellCheckFieldInner: React.FC = () => {
     setError(null)
 
     try {
-      const res = await fetch('/api/spellcheck/validate', {
+      const res = await fetch(`/api/spellcheck/validate${inLocale}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, collection: collectionSlug }),
@@ -225,7 +228,7 @@ const SpellCheckFieldInner: React.FC = () => {
     } finally {
       setLoading(false)
     }
-  }, [id, collectionSlug, loading])
+  }, [id, collectionSlug, loading, inLocale])
 
   // Remove an ignored issue from the result (optimistic UI + persist to DB)
   const removeIssue = useCallback((
@@ -295,7 +298,7 @@ const SpellCheckFieldInner: React.FC = () => {
     const refused = (reason: string) => setFixError(`${t.fixNotApplied} (${reason})`)
     fixingRef.current = true
     try {
-      const res = await fetch('/api/spellcheck/fix', {
+      const res = await fetch(`/api/spellcheck/fix${inLocale}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, collection: collectionSlug, original, replacement, offset, length, context, contextOffset }),
@@ -315,7 +318,7 @@ const SpellCheckFieldInner: React.FC = () => {
     } finally {
       fixingRef.current = false
     }
-  }, [id, collectionSlug, loadStored, reloadForm, t])
+  }, [id, collectionSlug, inLocale, loadStored, reloadForm, t])
 
   return (
     <div style={styles.container}>

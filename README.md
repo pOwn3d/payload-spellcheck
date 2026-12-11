@@ -715,7 +715,16 @@ When the text of a document becomes empty, the save hook and the bulk scan leave
 it is, whereas `/validate` overwrites it with an empty result (0 words, score 100).
 
 **`spellcheck-dictionary` fields** — `word` (text, unique, indexed, max 100, lower-cased on save),
-`addedBy` (relationship to `users`).
+`addedBy` (relationship to your admin collection, `admin.user`).
+
+**Localized sites** — the plugin handles the **default locale only**: a document has one stored
+result, checked in the one `language` you configure.
+
+- A save made in another locale (or with `locale: 'all'`) is not checked, including its changes to
+  fields shared by all locales.
+- `/validate` (with an `id`), `/fix` and `/fix-all` called from another locale (`?locale=`) answer
+  `400` and change nothing. The sidebar shows that message.
+- A bulk scan reads the default locale, whatever locale it is started from.
 
 **Scope** — `word` is `unique: true` at the level of the whole Payload instance. The dictionary is
 therefore shared by every collection and every site served by that instance: adding `Dupont` once
@@ -742,7 +751,8 @@ and the second insert fails on the unique index.
   `_spellcheckScore`, gated by `addSidebarField` and `addListColumn`) is `type: 'ui'` and creates no
   column, so growing the `collections` list never produces a migration either.
 - **Every release of this plugin states in its [Upgrading](#upgrading) section whether it changes
-  the schema.** None has since 0.15.0.
+  the schema.** Since 0.15.0, only the [unreleased version](#admin-accounts-outside-users) does,
+  and only for some projects.
 
 ### `autoFixSchema`, and why it is not a migration
 
@@ -769,6 +779,17 @@ Set `autoFixSchema: false` to skip the probe entirely. When it is the only reaso
 installs an `onInit` hook, opting out removes the hook altogether.
 
 ## Upgrading
+
+### Admin accounts outside `users`
+
+`spellcheck-dictionary.addedBy` now points at your admin collection (`admin.user`) instead of
+`users`. **Nothing to do if your admin collection is `users`.** Otherwise:
+
+- Without a `users` collection, Payload did not start with this plugin: there is nothing to keep.
+- With a separate `users` collection, this is a schema change. Run `npx payload migrate:create`,
+  and empty the old authors **before** `npx payload migrate`: they are ids of `users`, which the
+  migration would otherwise read as ids of your admin collection. On SQL databases:
+  `UPDATE spellcheck_dictionary SET added_by_id = NULL;` (the words are kept).
 
 ### 0.15.x → 0.16.0 → 0.17.0
 
