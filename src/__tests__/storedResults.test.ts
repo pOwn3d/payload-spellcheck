@@ -30,6 +30,8 @@ const page = (id: number, value: string, extra: Any = {}) => ({
 
 const matches = (row: Any, where: Any = {}) =>
   Object.entries(where).every(([field, rule]: [string, Any]) => {
+    // Payload casts an id to the type of the column: "01" finds document 1.
+    if ('equals' in rule && field === 'id') return Number(row.id) === Number(rule.equals)
     if ('equals' in rule) return String(row[field]) === String(rule.equals)
     return rule.in.map(String).includes(String(row[field]))
   })
@@ -423,6 +425,20 @@ describe('AI remarks across writing systems', () => {
     await save(1)
 
     expect(db.result(1).issues).toEqual(before)
+  })
+})
+
+describe('/validate by id', () => {
+  it('stores under the id of the document, however the caller spelled it', async () => {
+    stubEngines()
+    const db = database([page(1, 'Une fote')])
+    const { call } = plugin(db)
+    await call('validate', 'post', { id: 1, collection: 'pages' })
+
+    const answer = await call('validate', 'post', { id: '01', collection: 'pages' })
+
+    expect(answer.docId).toBe('1')
+    expect(db.tables[RESULTS].map((r) => r.docId)).toEqual(['1'])
   })
 })
 

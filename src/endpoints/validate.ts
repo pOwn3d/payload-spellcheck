@@ -143,7 +143,8 @@ export function createValidateHandler(
       }
 
       const checked = await buildCheckResult(req.payload, pluginConfig, {
-        docId: id ? String(id) : '',
+        // The document's own id: "01" finds document 1 and must not make a second row.
+        docId: fetchedDoc ? String(fetchedDoc.id) : id ? String(id) : '',
         collection: collection || '',
         text: textToCheck,
         language,
