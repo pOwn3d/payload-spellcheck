@@ -14,7 +14,7 @@
 import type { Payload } from 'payload'
 import type { SpellCheckIssue } from '../types.js'
 import { calculateScore } from '../engine/filters.js'
-import { findSpellcheckResult, upsertSpellcheckResult } from './upsertResult.js'
+import { deletionMark, findSpellcheckResult, upsertSpellcheckResult } from './upsertResult.js'
 
 /** The span of extracted text a fix replaced, in `fullText` coordinates. */
 export interface AppliedFixSpan {
@@ -74,6 +74,7 @@ export async function realignStoredResult(
   docId: string,
   span: AppliedFixSpan,
 ): Promise<boolean> {
+  const mark = deletionMark()
   const stored = await findSpellcheckResult(payload, docId, collectionSlug)
   if (!stored) return false
 
@@ -87,7 +88,7 @@ export async function realignStoredResult(
     issues: next as unknown as Record<string, unknown>[],
     issueCount: next.length,
     score: calculateScore(wordCount, next.length),
-  })
+  }, mark)
 
   return true
 }

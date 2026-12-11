@@ -6,6 +6,7 @@
  * - Dashboard view at /admin/spellcheck
  * - API endpoints for validate, fix, bulk scan
  * - afterChange hook for automatic checks on save
+ * - afterDelete hook removing the result of a deleted document
  * - SpellCheckResults collection for storing results
  *
  * Usage:
@@ -30,6 +31,7 @@ import { createDictionaryListHandler, createDictionaryAddHandler, createDictiona
 import { createRateLimiter, getClientIp, rateLimitResponse } from './endpoints/rateLimit.js'
 import { createAccessGuard } from './endpoints/access.js'
 import { createAfterChangeCheckHook } from './hooks/afterChangeCheck.js'
+import { createAfterDeleteHook } from './hooks/afterDeleteCleanup.js'
 
 /**
  * Probe the dictionary collection at boot and report the
@@ -105,12 +107,18 @@ export const spellcheckPlugin =
     const pkgName = pluginConfig.packageName || '@consilioweb/payload-spellcheck'
     const accessGuard = createAccessGuard(pluginConfig)
 
-    // 1. Add afterChange hook + sidebar field to target collections
+    // 1. Add hooks + sidebar field to target collections
     if (config.collections) {
       config.collections = config.collections.map((collection) => {
         if (!targetCollections.includes(collection.slug)) return collection
 
         const updated = { ...collection }
+
+        // Results go with their document, whether or not saves are checked
+        updated.hooks = {
+          ...updated.hooks,
+          afterDelete: [...(updated.hooks?.afterDelete || []), createAfterDeleteHook()],
+        }
 
         // Add afterChange hook for auto-check on save
         if (checkOnSave) {

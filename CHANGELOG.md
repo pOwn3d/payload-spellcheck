@@ -26,6 +26,12 @@ No schema change: nothing to migrate.
   new offsets: run a bulk scan to refresh the stored results.
 - **A cut, refused or unreadable Claude answer is a failure** instead of "no issue", and the answer
   is read even when a thinking block comes first.
+- **A deleted document takes its stored result with it**, title and excerpts included. A full scan
+  removes the results left behind by earlier deletions.
+- **The bulk scan no longer skips published documents with a pending draft**; it checks the draft.
+- **A save or a scan no longer erases the Claude remarks**, and stores readability and consistency
+  like `/validate`.
+- **`/validate` with raw `text` stores nothing**, even when an `id` is given.
 
 ### Added
 

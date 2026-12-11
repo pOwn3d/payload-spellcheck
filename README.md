@@ -72,8 +72,9 @@ Full release history: [CHANGELOG.md](CHANGELOG.md).
   required), or any self-hosted instance via `languageToolUrl`.
 - **Claude semantic pass (opt-in)** — coherence, tone, phrasing and missing words, *in addition to*
   LanguageTool. A Claude failure degrades the result; it never fails the request.
-- **Readability analysis** — Flesch-Kincaid (English) / Kandel-Moles (French), stored with every
-  result and displayed in the dashboard and the sidebar.
+- **Readability analysis** — Flesch-Kincaid (English) / Kandel-Moles (French), computed by every
+  check (save, `/validate`, `/fix-all`, bulk scan), stored with the result and displayed in the
+  dashboard and the sidebar.
 - **Consistency check** — mixed variants of the same term in a document (`TypeScript` vs
   `typescript`, `e-commerce` vs `ecommerce`). Computed, stored on the result and returned by
   `/validate`; no dedicated UI yet.
@@ -178,6 +179,7 @@ The plugin then:
 - adds a sidebar field and a score column to every collection listed in `collections`;
 - registers the dashboard view at `/admin/spellcheck` (Results + Dictionary tabs);
 - adds an `afterChange` hook that re-checks a document on save;
+- adds an `afterDelete` hook that removes the stored result of a deleted document;
 - on init, checks that `spellcheck-dictionary` is queryable and, if the
   `payload_locked_documents_rels.spellcheck_dictionary_id` column is missing, logs the `ALTER TABLE`
   that adds it (see [Database and upgrades](#database-and-upgrades) — it only runs the statement
@@ -377,7 +379,9 @@ The plugin makes outbound calls with your document content. Know what leaves bef
 | `https://api.languagetool.org/v2/check` (default) | Every save of a document in `collections` (`checkOnSave`), every `/validate`, every document of a bulk scan | The extracted text — title, hero, rich text, every layout block, in full — **including drafts that were never published**, in clear, form-urlencoded, with no API key | Set `languageToolUrl` to a self-hosted LanguageTool, or `checkOnSave: false` to limit it to explicit checks |
 | `https://api.anthropic.com/v1/messages` | Only when `enableAiFallback: true` **and** `anthropicApiKey` is set | Up to 8 000 characters of the same extracted text | Leave `enableAiFallback` off (the default) |
 
-Nothing else leaves the host. Results are stored in your own database.
+Nothing else leaves the host. Results are stored in your own database, in `spellcheck-results`: they
+hold the title and slug of the document and, for each issue, the flagged words with a short excerpt of
+the text around them — drafts included. They are deleted with the document.
 
 Because the public LanguageTool endpoint is the default, the plugin logs a warning at boot when no
 `languageToolUrl` is configured. If the transfer is acceptable for your project — and, under GDPR,
@@ -431,6 +435,11 @@ issues only: inconsistent tone,
 contradictions, awkward phrasing, missing words. Results carry `source: 'claude'`, a category among
 `COHERENCE`, `TONE`, `PHRASING`, `MISSING_WORD`, and a `ruleId` of `CLAUDE_<category>`.
 
+Only `/validate` calls Claude. The save hook, `/fix-all` and the bulk scan keep the stored Claude
+remarks that still apply: one with a position follows its phrase, one without stays while the excerpt
+it quotes is in the text. A new answer from Claude replaces them; turning `enableAiFallback` off
+drops them at the next check.
+
 Claude enriches the LanguageTool result — it never replaces it. A Claude failure is logged and
 skipped; only a LanguageTool failure fails the request. An answer that is cut (`max_tokens`, set to
 2 048), refused or holds no JSON array counts as a failure, not as "no issue".
@@ -478,7 +487,8 @@ anonymous or unauthorised caller always gets `403`, never `429`, and never reach
 { "text": "Ceci est une test.", "language": "fr" }
 ```
 
-**Response** — also stored in `spellcheck-results` when `id` and `collection` are given:
+**Response** — also stored in `spellcheck-results` when the check reads the document, that is with
+`id` and `collection` and no `text`. Raw `text` is never stored, even when an `id` comes with it:
 
 ```json
 {
@@ -602,7 +612,8 @@ shape, plus `"error": "Scan already in progress"`, so the caller can display the
 that blocks it. `403` when `collection`, or any `ids[]` entry, names a collection outside the
 plugin's `collections` — a malformed entry (missing `collection`, falsy entry) rejects the whole
 request. Collections without `versions.drafts` are scanned in full; the
-others are limited to published documents.
+others are limited to published documents, each read in its latest version — a pending draft
+included. A scan without `ids` also removes the results of documents that no longer exist.
 
 ### GET `/api/spellcheck/status`
 
@@ -676,6 +687,9 @@ or fixes.
 **`spellcheck-results` fields** — `docId`, `collection`, `title`, `slug`, `score`, `issueCount`,
 `wordCount`, `issues` (JSON), `ignoredIssues` (JSON), `readability` (JSON), `consistency` (JSON),
 `lastChecked`. Payload timestamps are disabled on this collection.
+
+A row is removed when its document is deleted; moving it to the trash keeps the row. A document whose
+text becomes empty keeps its previous row until it is checked again with some text.
 
 **`spellcheck-dictionary` fields** — `word` (text, unique, indexed, max 100, lower-cased on save),
 `addedBy` (relationship to `users`).

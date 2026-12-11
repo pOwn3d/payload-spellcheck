@@ -3,7 +3,7 @@
  * Finds an existing result by docId + collection, then updates or creates.
  */
 
-import type { Payload } from 'payload'
+import type { Payload, PayloadRequest } from 'payload'
 
 /**
  * Per-(collection, docId) write queue.
@@ -36,18 +36,59 @@ function serializeByKey<T>(key: string, task: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Deletions seen by this process, numbered, so that a check which started before
+ * a document was deleted cannot write its result back afterwards. A number
+ * rather than a flag: SQLite may give a later document the same id.
+ */
+const deletions = new Map<string, number>()
+let deletionCount = 0
+
+/** Take this before reading a document, and hand it to the write. */
+export function deletionMark(): number {
+  return deletionCount
+}
+
+/**
  * Upsert a spellcheck result — find existing by docId + collection, update or create.
- * Returns the upserted document. Writes to the same document are serialised.
+ * Returns the upserted document, or null when the document was deleted after
+ * `mark`. Writes to the same document are serialised.
  */
 export function upsertSpellcheckResult(
   payload: Payload,
   docId: string,
   docCollection: string,
   resultData: Record<string, unknown>,
-): Promise<{ id: string | number; isNew: boolean }> {
-  return serializeByKey(`${docCollection}:${docId}`, () =>
-    upsertSpellcheckResultUnsafe(payload, docId, docCollection, resultData),
-  )
+  mark: number,
+): Promise<{ id: string | number; isNew: boolean } | null> {
+  const key = `${docCollection}:${docId}`
+  return serializeByKey(key, async () => {
+    if ((deletions.get(key) ?? 0) > mark) return null
+    return upsertSpellcheckResultUnsafe(payload, docId, docCollection, resultData)
+  })
+}
+
+/** Remove the stored result of a deleted document, within its transaction. */
+export function deleteSpellcheckResults(
+  req: PayloadRequest,
+  docId: string,
+  docCollection: string,
+): Promise<void> {
+  const key = `${docCollection}:${docId}`
+  deletions.set(key, ++deletionCount)
+
+  return serializeByKey(key, async () => {
+    const { errors } = await req.payload.delete({
+      collection: 'spellcheck-results',
+      where: {
+        docId: { equals: docId },
+        collection: { equals: docCollection },
+      },
+      depth: 0,
+      overrideAccess: true,
+      req,
+    })
+    if (errors.length > 0) throw new Error(errors.map((e) => e.message).join(', '))
+  })
 }
 
 async function upsertSpellcheckResultUnsafe(
