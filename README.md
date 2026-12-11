@@ -688,7 +688,10 @@ or fixes.
 `wordCount`, `issues` (JSON), `ignoredIssues` (JSON), `readability` (JSON), `consistency` (JSON),
 `lastChecked`. Payload timestamps are disabled on this collection.
 
-A row is removed when its document is deleted; moving it to the trash keeps the row. A document whose
+A row is removed when its document is deleted; moving it to the trash keeps the row. The removal is
+part of the deletion's transaction: if it fails there (a schema that was not migrated, say), the
+deletion fails with that error. Without a transaction the document is deleted, the error is logged and
+the next full scan removes the row. A document whose
 text becomes empty keeps its previous row until it is checked again with some text.
 
 **`spellcheck-dictionary` fields** — `word` (text, unique, indexed, max 100, lower-cased on save),

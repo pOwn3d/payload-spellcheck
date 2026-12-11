@@ -164,11 +164,11 @@ function plugin(db: ReturnType<typeof database>, options: Any = {}) {
   }
 
   /** Delete a document the way Payload does: the row, then the afterDelete hooks. */
-  const remove = async (id: number) => {
+  const remove = async (id: number, req: Any = { payload: db.payload }) => {
     const doc = db.tables.pages.find((p) => p.id === id)
     db.tables.pages = db.tables.pages.filter((p) => p.id !== id)
     for (const hook of collection.hooks?.afterDelete ?? []) {
-      await hook({ doc, id, collection, req: { payload: db.payload } } as Any)
+      await hook({ doc, id, collection, req } as Any)
     }
   }
 
@@ -210,6 +210,33 @@ describe('deleted documents', () => {
     await remove(1)
 
     expect(db.result(1)).toBeUndefined()
+  })
+
+  /** As Payload does: a failed nested operation rolls the shared transaction back. */
+  const failingCleanup = (db: ReturnType<typeof database>, req: Any) => {
+    db.payload.delete = async () => {
+      delete req.transactionID
+      throw new Error('no such column: consistency')
+    }
+  }
+
+  it('fail visibly when the cleanup has rolled their transaction back', async () => {
+    const db = database([page(1, 'Une page')])
+    const req: Any = { payload: db.payload, transactionID: 'tx-1' }
+    failingCleanup(db, req)
+
+    await expect(plugin(db).remove(1, req)).rejects.toThrow('no such column')
+  })
+
+  it('are still deleted when there is no transaction to lose', async () => {
+    const db = database([page(1, 'Une page')])
+    // What initTransaction leaves on adapters without transactions.
+    const req: Any = { payload: db.payload, transactionID: Promise.resolve(null) }
+    failingCleanup(db, req)
+
+    await expect(plugin(db).remove(1, req)).resolves.toBeUndefined()
+
+    expect(db.payload.logger.error).toHaveBeenCalledWith(expect.stringContaining('pages/1'))
   })
 
   it('do not get it back from a check that was still running', async () => {
