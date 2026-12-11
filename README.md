@@ -752,7 +752,7 @@ and the second insert fails on the unique index.
   `_spellcheckScore`, gated by `addSidebarField` and `addListColumn`) is `type: 'ui'` and creates no
   column, so growing the `collections` list never produces a migration either.
 - **Every release of this plugin states in its [Upgrading](#upgrading) section whether it changes
-  the schema.** Since 0.15.0, only the [unreleased version](#admin-accounts-outside-users) does,
+  the schema.** Since 0.15.0, only [0.19.0](#admin-accounts-outside-users) does,
   and only for some projects.
 
 ### `autoFixSchema`, and why it is not a migration
