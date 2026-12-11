@@ -12,7 +12,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react'
 // @ts-ignore — peer dependency
-import { useDocumentInfo } from '@payloadcms/ui'
+import { useDocumentInfo, useForm, useFormBackgroundProcessing, useFormModified } from '@payloadcms/ui'
 import { IssueCard } from './IssueCard.js'
 import type { SpellCheckIssue, SpellCheckResult } from '../types.js'
 import type { ReadabilityResult } from '../engine/readability.js'
@@ -145,8 +145,12 @@ const styles = {
 }
 
 const SpellCheckFieldInner: React.FC = () => {
-  const { id, collectionSlug } = useDocumentInfo()
+  const { id, collectionSlug, setData, setLastUpdateTime } = useDocumentInfo()
+  const { reset } = useForm()
+  const modified = useFormModified()
+  const autosaving = useFormBackgroundProcessing()
   const t = useSpellcheckI18n()
+  const [fixError, setFixError] = useState<string | null>(null)
   const [result, setResult] = useState<SpellCheckResult | null>(null)
   const [readability, setReadability] = useState<ReadabilityResult | null>(null)
   const [resultDbId, setResultDbId] = useState<string | number | null>(null)
@@ -158,12 +162,16 @@ const SpellCheckFieldInner: React.FC = () => {
   resultRef.current = result
   const resultDbIdRef = useRef(resultDbId)
   resultDbIdRef.current = resultDbId
+  /** The form holds something the server does not have yet */
+  const unsavedRef = useRef(false)
+  unsavedRef.current = modified || autosaving
+  const fixingRef = useRef(false)
 
-  // Load existing result on mount
-  useEffect(() => {
+  // Read the stored result: on mount, and after the server re-aligned it
+  const loadStored = useCallback(async () => {
     if (!id || !collectionSlug) return
 
-    fetch(`/api/spellcheck-results?where[docId][equals]=${id}&where[collection][equals]=${collectionSlug}&limit=1`)
+    await fetch(`/api/spellcheck-results?where[docId][equals]=${id}&where[collection][equals]=${collectionSlug}&limit=1`)
       .then((res) => res.json())
       .then((data) => {
         if (data.docs?.[0]) {
@@ -184,6 +192,10 @@ const SpellCheckFieldInner: React.FC = () => {
       })
       .catch(() => { /* ignore */ })
   }, [id, collectionSlug])
+
+  useEffect(() => {
+    void loadStored()
+  }, [loadStored])
 
   const handleCheck = useCallback(async () => {
     if (!id || !collectionSlug || loading) return
@@ -215,11 +227,9 @@ const SpellCheckFieldInner: React.FC = () => {
     }
   }, [id, collectionSlug, loading])
 
-  // Remove an issue from the result (optimistic UI + persist to DB).
-  // `persist: false` when the server already rewrote the row for us — see handleFix.
+  // Remove an ignored issue from the result (optimistic UI + persist to DB)
   const removeIssue = useCallback((
     matcher: { offset?: number; original?: string; ruleId?: string },
-    options?: { persist?: boolean },
   ) => {
     const prev = resultRef.current
     if (!prev) return
@@ -243,7 +253,7 @@ const SpellCheckFieldInner: React.FC = () => {
     setResult({ ...prev, issues: updatedIssues, issueCount: updatedCount, score: updatedScore })
 
     // Persist to DB (fire-and-forget)
-    if (options?.persist !== false && resultDbIdRef.current) {
+    if (resultDbIdRef.current) {
       fetch(`/api/spellcheck-results/${resultDbIdRef.current}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -252,28 +262,60 @@ const SpellCheckFieldInner: React.FC = () => {
     }
   }, [])
 
+  /**
+   * Replace the values of the open form with the corrected document, so that the
+   * next save does not put the mistake back. False when that could not be done.
+   */
+  const reloadForm = useCallback(async () => {
+    const res = await fetch(`/api/${collectionSlug}/${id}?depth=0&draft=true`)
+    if (!res.ok) return false
+    const doc = await res.json()
+    // Never overwrite what was typed in the meantime.
+    if (unsavedRef.current) return false
+
+    await reset(doc)
+    // Tells the edit view that this newer version is the one it shows.
+    setData?.(doc)
+    if (doc.updatedAt) setLastUpdateTime?.(new Date(doc.updatedAt).getTime())
+    return true
+  }, [id, collectionSlug, reset, setData, setLastUpdateTime])
+
   const handleFix = useCallback(async (issue: SpellCheckIssue, replacement: string) => {
+    if (!id || !collectionSlug || fixingRef.current) return
+
+    setFixError(null)
+    // /fix rewrites the saved document: saving the form afterwards would undo it.
+    if (unsavedRef.current) {
+      setFixError(t.saveBeforeFix!)
+      return
+    }
+
     // The context lets the server refuse rather than correct another word.
     const { original, offset, length, context, contextOffset } = issue
-    if (!id || !collectionSlug) return
-
+    const refused = (reason: string) => setFixError(`${t.fixNotApplied} (${reason})`)
+    fixingRef.current = true
     try {
       const res = await fetch('/api/spellcheck/fix', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, collection: collectionSlug, original, replacement, offset, length, context, contextOffset }),
       })
-
-      if (res.ok) {
-        // No PATCH here: /fix already rewrote the stored result with the
-        // remaining issues re-aligned on the corrected text. Sending our own
-        // list back would put the stale offsets right back in the database.
-        removeIssue({ offset, original }, { persist: false })
+      const outcome = await res.json().catch(() => null)
+      // A correction the server could not apply is answered 200, success: false.
+      if (!res.ok || !outcome?.success) {
+        refused(outcome?.error ?? `HTTP ${res.status}`)
+        return
       }
-    } catch {
-      // ignore
+
+      // No PATCH: /fix already re-aligned the stored issues on the corrected text.
+      await loadStored()
+      if (!(await reloadForm().catch(() => false))) setFixError(t.reloadAfterFix!)
+    } catch (err) {
+      refused((err as Error).message)
+    } finally {
+      fixingRef.current = false
     }
-  }, [id, collectionSlug, removeIssue])
+  }, [id, collectionSlug, loadStored, reloadForm, t])
 
   return (
     <div style={styles.container}>
@@ -326,6 +368,8 @@ const SpellCheckFieldInner: React.FC = () => {
               </span>
             )}
           </div>
+
+          {fixError && <div role="alert" style={styles.error}>{fixError}</div>}
 
           {result.issues.length > 0 ? (
             <div style={styles.issueList}>

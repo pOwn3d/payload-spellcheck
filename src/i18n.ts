@@ -34,6 +34,11 @@ export interface SpellcheckTranslations {
   /** Precedes the link to languagetool.org. Optional, like the error boundary strings. */
   poweredBy?: string
 
+  // Outcome of "fix". Optional for the same reason as the error boundary strings.
+  fixNotApplied?: string
+  saveBeforeFix?: string
+  reloadAfterFix?: string
+
   // Issue card
   suggestion: string
   noSuggestion: string
@@ -96,6 +101,10 @@ const fr: SpellcheckTranslations = {
   autoChecked: 'Vérifié automatiquement',
   poweredBy: 'Vérification par',
 
+  fixNotApplied: 'Correction non appliquée',
+  saveBeforeFix: 'Enregistrez vos modifications avant de corriger.',
+  reloadAfterFix: 'Correction enregistrée. Rechargez la page avant d’enregistrer le formulaire.',
+
   suggestion: 'Suggestion',
   noSuggestion: 'Aucune suggestion',
   context: 'Contexte',
@@ -150,6 +159,10 @@ const en: SpellcheckTranslations = {
   ignore: 'Ignore',
   autoChecked: 'Auto-checked',
   poweredBy: 'Checked by',
+
+  fixNotApplied: 'Correction not applied',
+  saveBeforeFix: 'Save your changes before applying a correction.',
+  reloadAfterFix: 'Correction saved. Reload the page before saving the form.',
 
   suggestion: 'Suggestion',
   noSuggestion: 'No suggestion',

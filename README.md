@@ -84,7 +84,8 @@ Full release history: [CHANGELOG.md](CHANGELOG.md).
 - **Offset-based fixes** — a correction is applied at the reported offset, or where the same words
   now sit in the same surroundings, never inside another word; otherwise it is refused and a new check
   is needed. The result is re-read from the mutated document before saving. A pending draft is
-  corrected as a draft, leaving the published version untouched.
+  corrected as a draft, leaving the published version untouched. In the editor, save your changes
+  first: the sidebar then reloads the form with the corrected document.
 - **i18n, sidebar only** — the editor sidebar field and the issue cards it renders follow Payload's
   active locale (French / English). The `/admin/spellcheck` dashboard is **not** translated: its
   labels are French, and the issue cards inside it fall back to their French strings.

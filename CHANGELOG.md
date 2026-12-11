@@ -19,6 +19,11 @@ No schema change: nothing to migrate.
 
 ### Fixed
 
+- **A refused correction is shown as such.** The dashboard and the sidebar keep the issue and give the
+  reason instead of removing it.
+- **The screens no longer undo a correction.** They show the issues as `/fix` re-aligned them instead
+  of writing their own list back. The sidebar asks to save a modified form first, then reloads the
+  form with the corrected document.
 - **A correction never lands inside another word.** When the flagged words moved, they are only
   corrected where they read as in the original alert; otherwise `/fix` answers `success: false` and
   the document is untouched. The `legacy` substring fallback and `method: 'legacy'` are gone. API
