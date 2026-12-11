@@ -59,6 +59,13 @@ export function createSpellCheckDictionaryCollection(
         name: 'addedBy',
         type: 'relationship',
         relationTo: adminCollection,
+        // Only the plugin's own endpoint (`overrideAccess: true`) chooses it. The
+        // list endpoint reveals the author's name and email, so a caller who
+        // could write this field could look up any account by id.
+        access: {
+          create: () => false,
+          update: () => false,
+        },
         admin: {
           description: 'User who added this word',
         },

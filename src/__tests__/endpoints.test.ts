@@ -377,3 +377,176 @@ describe('collection access matches endpoint access', () => {
     }
   }
 })
+
+describe('dictionary list does not expose the author account', () => {
+  const adminAccount = {
+    id: 1,
+    name: 'Ada Admin',
+    email: 'ada@example.test',
+    role: 'admin',
+    enableAPIKey: true,
+    apiKey: 'fake-api-key',
+    apiKeyIndex: 'fake-api-key-index',
+    sessions: [{ id: 'fake-session', createdAt: '2026-01-01', expiresAt: '2026-02-01' }],
+    hash: 'fake-hash',
+    salt: 'fake-salt',
+    totpSecret: 'fake-totp-secret',
+  }
+
+  type StoredWord = { id: number; word: string; createdAt: string; updatedAt: string; addedBy?: number }
+
+  const stored = (id: number, word: string, addedBy?: number): StoredWord => ({
+    id,
+    word,
+    createdAt: '2026-03-01T00:00:00.000Z',
+    updatedAt: '2026-03-02T00:00:00.000Z',
+    ...(addedBy === undefined ? {} : { addedBy }),
+  })
+
+  /**
+   * Lists the dictionary as a non-admin editor allowed by the README `access`
+   * snippet. The fake users read ignores `select` and returns whole documents,
+   * as `forceSelect` or an `afterRead` hook on the host collection can.
+   */
+  async function listAsEditor(
+    words: StoredWord[],
+    users: Record<string, unknown>[] = [adminAccount],
+    readUsers: (args: AnyReq) => Record<string, unknown>[] = () => users,
+  ) {
+    const calls: AnyReq[] = []
+    const config = buildConfig({ access: (req: AnyReq) => req.user?.collection === 'users' })
+    const list = findHandler(config, '/spellcheck/dictionary', 'get')
+
+    const res = await list(
+      fakeReq({
+        user: { id: 2, role: 'editor', collection: 'users' },
+        payload: {
+          config: { admin: { user: 'users' } },
+          logger: { info: () => {}, warn: () => {}, error: () => {} },
+          find: async (args: AnyReq) => {
+            calls.push(args)
+            if (args.collection === 'users') return { docs: readUsers(args), totalDocs: users.length }
+            const docs = words.map((w) =>
+              args.depth === 0 || w.addedBy === undefined
+                ? w
+                : { ...w, addedBy: users.find((u) => u.id === w.addedBy) ?? w.addedBy },
+            )
+            return { docs, totalDocs: docs.length }
+          },
+        },
+      }),
+    )
+    expect(res.status).toBe(200)
+    return { body: await res.json(), calls }
+  }
+
+  it('returns only id, name and email of the author', async () => {
+    const { body } = await listAsEditor([stored(10, 'astro', 1), stored(11, 'payload', 1)])
+
+    expect(body.count).toBe(2)
+    expect(body.words.map((w: AnyReq) => w.word)).toEqual(['astro', 'payload'])
+    for (const word of body.words) {
+      expect(Object.keys(word).sort()).toEqual(['addedBy', 'createdAt', 'id', 'word'])
+      expect(word.addedBy).toEqual({ id: 1, name: 'Ada Admin', email: 'ada@example.test' })
+    }
+    expect(JSON.stringify(body)).not.toContain('fake-')
+  })
+
+  it('gives each word its own author', async () => {
+    const eddy = { id: 3, name: 'Eddy Editor', email: 'eddy@example.test' }
+    const { body } = await listAsEditor(
+      [stored(10, 'astro', 1), stored(11, 'payload', 3)],
+      [adminAccount, eddy],
+    )
+
+    expect(body.words.map((w: AnyReq) => w.addedBy)).toEqual([
+      { id: 1, name: 'Ada Admin', email: 'ada@example.test' },
+      eddy,
+    ])
+  })
+
+  it('answers addedBy: null for a word without an author', async () => {
+    const { body, calls } = await listAsEditor([stored(10, 'astro')])
+
+    expect(body.words[0].addedBy).toBeNull()
+    expect(calls.filter((c) => c.collection === 'users')).toHaveLength(0)
+  })
+
+  it('reads words and authors without population', async () => {
+    const { calls } = await listAsEditor([stored(10, 'astro', 1), stored(11, 'payload', 1)])
+
+    expect(calls[0]).toMatchObject({ collection: 'spellcheck-dictionary', depth: 0, sort: 'word' })
+    expect(calls[1]).toMatchObject({
+      collection: 'users',
+      depth: 0,
+      // Payload's default of 10 would drop the names past the tenth author.
+      limit: 0,
+      where: { id: { in: [1] } },
+    })
+    expect(calls).toHaveLength(2)
+  })
+
+  it('keeps a name the host computes from another field of the account', async () => {
+    // As an `afterRead` hook would: under `select`, the source field is absent.
+    const readUsers = ({ select }: AnyReq) => {
+      const source: Record<string, unknown> = select ? {} : adminAccount
+      return [{ id: 1, email: adminAccount.email, name: `computed:${source.role}` }]
+    }
+    const { body } = await listAsEditor([stored(10, 'astro', 1)], [adminAccount], readUsers)
+
+    expect(body.words[0].addedBy.name).toBe('computed:admin')
+  })
+
+  it('does not pass through a name or email that is not a string', async () => {
+    const { body } = await listAsEditor(
+      [stored(10, 'astro', 1)],
+      [{ id: 1, name: { first: 'Ada', secret: 'fake-nested' }, email: undefined }],
+    )
+
+    expect(body.words[0].addedBy).toEqual({ id: 1, name: null, email: null })
+  })
+
+  it('keeps only the id of an author that can no longer be read', async () => {
+    const { body } = await listAsEditor([stored(10, 'astro', 7)], [])
+
+    expect(body.words[0].addedBy).toEqual({ id: 7, name: null, email: null })
+  })
+})
+
+describe('dictionary author cannot be chosen by the caller', () => {
+  it('records the caller as the author of a word added through the endpoint', async () => {
+    const created: AnyReq[] = []
+    const add = findHandler(buildConfig({ access: () => true }), '/spellcheck/dictionary', 'post')
+
+    const res = await add(
+      fakeReq({
+        user: { id: 2, collection: 'users' },
+        json: async () => ({ word: 'Astro', addedBy: 1 }),
+        payload: {
+          config: { admin: { user: 'users' } },
+          logger: { info: () => {}, warn: () => {}, error: () => {} },
+          find: async () => ({ docs: [] }),
+          create: async (args: AnyReq) => created.push(args),
+        },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    // `overrideAccess: true` is what lets this write pass the field access below.
+    expect(created).toEqual([
+      { collection: 'spellcheck-dictionary', data: { word: 'astro', addedBy: 2 }, overrideAccess: true },
+    ])
+  })
+
+  it('refuses writes to addedBy through the REST and GraphQL API', () => {
+    // The list endpoint reveals the name and email of whoever `addedBy` points
+    // to, so a writable field would let a caller look up any account by id.
+    const config = buildConfig({ access: () => true })
+    const dictionary = (config.collections || []).find((c) => c.slug === 'spellcheck-dictionary')
+    const addedBy = dictionary!.fields.find((f) => 'name' in f && f.name === 'addedBy') as AnyReq
+    const req = fakeReq({ user: { id: 1, role: 'admin', collection: 'users' } })
+
+    expect(addedBy.access?.create?.({ req })).toBe(false)
+    expect(addedBy.access?.update?.({ req })).toBe(false)
+  })
+})

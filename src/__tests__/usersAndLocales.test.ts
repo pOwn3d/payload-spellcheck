@@ -56,6 +56,32 @@ describe('admin accounts outside `users`', () => {
     expect(created).toEqual([{ word: 'consilio', addedBy: 7 }])
   })
 
+  it('names the authors from `admins`, never from a `users` account with the same id', async () => {
+    const config = await build({
+      admin: { user: 'admins' },
+      collections: [admins, { slug: 'users', auth: true, fields: [] }],
+    })
+    const list = config.endpoints!.find((e) => e.path === '/spellcheck/dictionary' && e.method === 'get')!
+    const accounts: Any = {
+      admins: [{ id: 7, name: 'Ada Admin', email: 'ada@example.test' }],
+      users: [{ id: 7, name: 'Front Visitor', email: 'visitor@example.test' }],
+    }
+    const res = (await list.handler({
+      headers: new Headers(),
+      user: { id: 7, collection: 'admins', role: 'admin' },
+      payload: {
+        config,
+        logger: { info() {}, warn() {}, error() {} },
+        find: async ({ collection }: Any) => {
+          const docs = accounts[collection] ?? [{ id: 1, word: 'consilio', addedBy: 7 }]
+          return { docs, totalDocs: docs.length }
+        },
+      },
+    } as Any)) as Response
+
+    expect((await res.json()).words[0].addedBy).toEqual({ id: 7, name: 'Ada Admin', email: 'ada@example.test' })
+  })
+
   it('picks the collection Payload picks when `admin.user` is not set', async () => {
     const config = await build({
       collections: [{ slug: 'media', fields: [] }, admins, { slug: 'users', auth: true, fields: [] }],

@@ -12,9 +12,20 @@ import { createAccessGuard } from './access.js'
 /** Maximum word length allowed in the dictionary */
 const MAX_WORD_LENGTH = 100
 
+type AuthorId = number | string
+
+const isAuthorId = (value: unknown): value is AuthorId =>
+  typeof value === 'number' || typeof value === 'string'
+
+const stringOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null)
 
 /**
  * GET — list all dictionary words sorted alphabetically.
+ *
+ * `addedBy` is an account of the host's auth collection, read here with
+ * `overrideAccess: true`: never populate it. Building the response field by
+ * field is what bounds the output. No `select` on the authors read: a `name` the
+ * host computes from another field in an `afterRead` hook needs that field.
  */
 export function createDictionaryListHandler(pluginConfig?: SpellCheckPluginConfig): PayloadHandler {
   const guard = createAccessGuard(pluginConfig)
@@ -26,11 +37,42 @@ export function createDictionaryListHandler(pluginConfig?: SpellCheckPluginConfi
         collection: 'spellcheck-dictionary',
         limit: 0,
         sort: 'word',
+        depth: 0,
         overrideAccess: true,
       })
 
+      const authorIds = [...new Set(result.docs.map((doc) => doc.addedBy).filter(isAuthorId))]
+      const authors = new Map<AuthorId, { name: string | null; email: string | null }>()
+
+      if (authorIds.length > 0) {
+        const users = await req.payload.find({
+          // The collection `addedBy` points to (see the dictionary collection)
+          collection: (req.payload.config?.admin?.user || 'users') as 'users',
+          where: { id: { in: authorIds } },
+          depth: 0,
+          limit: 0,
+          overrideAccess: true,
+        })
+        for (const user of users.docs as unknown as Record<string, unknown>[]) {
+          authors.set(user.id as AuthorId, {
+            name: stringOrNull(user.name),
+            email: stringOrNull(user.email),
+          })
+        }
+      }
+
       return Response.json({
-        words: result.docs,
+        words: result.docs.map((doc) => {
+          const authorId: unknown = doc.addedBy
+          return {
+            id: doc.id,
+            word: doc.word,
+            createdAt: doc.createdAt,
+            addedBy: isAuthorId(authorId)
+              ? { id: authorId, ...(authors.get(authorId) ?? { name: null, email: null }) }
+              : null,
+          }
+        }),
         count: result.totalDocs,
       })
     } catch (error) {

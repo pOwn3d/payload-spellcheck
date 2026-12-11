@@ -661,7 +661,8 @@ call, not on a timer.
 ### Dictionary
 
 ```json
-// GET  → { "words": [{ "id": "1", "word": "typescript", "addedBy": {...}, "createdAt": "…" }], "count": 1 }
+// GET  → { "words": [{ "id": "1", "word": "typescript", "addedBy": { "id": "7", "name": "Ada", "email": "ada@example.com" }, "createdAt": "…" }], "count": 1 }
+//        `addedBy` is null for a word without an author; no other account field is returned.
 
 // POST → { "added": ["typescript"], "skipped": [], "count": 1 }
 { "word": "TypeScript" }
@@ -714,7 +715,8 @@ When the text of a document becomes empty, the save hook and the bulk scan leave
 it is, whereas `/validate` overwrites it with an empty result (0 words, score 100).
 
 **`spellcheck-dictionary` fields** — `word` (text, unique, indexed, max 100, lower-cased on save),
-`addedBy` (relationship to your admin collection, `admin.user`).
+`addedBy` (relationship to your admin collection, `admin.user`, chosen by
+`POST /api/spellcheck/dictionary` only: the collection's REST and GraphQL API cannot set it).
 
 **Localized sites** — the plugin handles the **default locale only**: a document has one stored
 result, checked in the one `language` you configure.
