@@ -3,12 +3,13 @@
  * POST /api/spellcheck/bulk — starts scan in background, returns immediately
  * GET  /api/spellcheck/status — returns current scan progress
  *
+ * A scan reads the site's collections with the permissions of whoever started it.
  * Sequential processing, one scan at a time: a forced restart aborts the scan it
  * replaces. Requests share the outbound budget of engine/outbound.ts.
  * Scan continues server-side even if the user leaves the page.
  */
 
-import type { Payload, PayloadHandler, Where } from 'payload'
+import type { Payload, PayloadHandler, PayloadRequest, Where } from 'payload'
 import type { SpellCheckPluginConfig } from '../types.js'
 import { extractAllTextFromDoc } from '../engine/lexicalParser.js'
 import { runLanguageToolCheck } from '../engine/languagetool.js'
@@ -17,6 +18,7 @@ import { deletionMark } from '../utils/upsertResult.js'
 import { buildCheckResult, saveCheckResult } from '../utils/storeResult.js'
 import { purgeOrphanResults } from '../utils/purgeOrphans.js'
 import { createAccessGuard } from './access.js'
+import { asCaller } from './callerAccess.js'
 
 const DEFAULT_RATE_LIMIT_DELAY = 3_000 // 3 seconds between LanguageTool API calls
 const DEFAULT_STALE_TIMEOUT = 10 * 60 * 1000 // 10 minutes — consider job dead if no progress
@@ -46,14 +48,19 @@ interface CollectionScanPlan {
  * that are published would drop every document with a pending draft.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function latestVersions(payload: Payload, collectionSlug: string, published: any[]) {
+async function latestVersions(
+  payload: Payload,
+  collectionSlug: string,
+  published: any[],
+  caller: PayloadRequest,
+) {
   const latest = await payload.find({
     collection: collectionSlug,
     where: { id: { in: published.map((doc) => doc.id) } },
     limit: published.length,
     depth: 0,
     draft: true,
-    overrideAccess: true,
+    ...asCaller(caller),
   })
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const byId = new Map(latest.docs.map((doc: any) => [String(doc.id), doc]))
@@ -119,6 +126,7 @@ async function runBulkScan(
   pluginConfig: SpellCheckPluginConfig,
   job: ScanJob,
   signal: AbortSignal,
+  caller: PayloadRequest,
 ): Promise<void> {
   const language = pluginConfig.language || 'fr'
   const contentField = pluginConfig.contentField || 'content'
@@ -159,7 +167,7 @@ async function runBulkScan(
 
         // `_status` only exists on collections with versions.drafts enabled.
         // Querying it elsewhere throws a QueryError from validateQueryPaths —
-        // which overrideAccess does NOT bypass — and a collection without drafts
+        // which access rules do not change — and a collection without drafts
         // is a perfectly ordinary configuration.
         const hasDrafts = Boolean(
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -179,7 +187,7 @@ async function runBulkScan(
           limit: 1,
           depth: 0,
           ...(hasDrafts && !publishedOnly ? { draft: true } : {}),
-          overrideAccess: true,
+          ...asCaller(caller),
           where,
         })
 
@@ -236,7 +244,7 @@ async function runBulkScan(
             depth: 0, // depth:0 — must match fix.ts for offset alignment
             // Read latest version (including unpublished edits)
             ...(plan.hasDrafts && !plan.publishedOnly ? { draft: true } : {}),
-            overrideAccess: true,
+            ...asCaller(caller),
             where: plan.where,
             // Deterministic paging: without an explicit sort a document saved
             // mid-scan can shift between pages and be skipped or scanned twice.
@@ -244,7 +252,7 @@ async function runBulkScan(
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
           })) as any
           if (plan.publishedOnly && pageResult.docs?.length) {
-            pageResult.docs = await latestVersions(payload, collectionSlug, pageResult.docs)
+            pageResult.docs = await latestVersions(payload, collectionSlug, pageResult.docs, caller)
           }
         } catch (pageErr) {
           recordFailedCollection(collectionSlug)
@@ -424,7 +432,7 @@ export function createBulkHandler(
 
       // Collection allowlist. /bulk was the only endpoint the 0.13.0 hardening
       // missed: `collection` and every `ids[].collection` went straight into
-      // payload.find({ overrideAccess: true }), so any allowed caller could scan
+      // payload.find(), so any allowed caller could scan
       // an arbitrary collection and ship its text to api.languagetool.org.
       if (targetCollection !== undefined && !targetCollections.includes(targetCollection)) {
         return Response.json({ error: 'Collection not allowed' }, { status: 403 })
@@ -485,7 +493,7 @@ export function createBulkHandler(
 
       // Fire-and-forget — scan runs in background
       currentScan = new AbortController()
-      runBulkScan(req.payload, collectionsToScan, idsFilter, pluginConfig, currentJob, currentScan.signal)
+      runBulkScan(req.payload, collectionsToScan, idsFilter, pluginConfig, currentJob, currentScan.signal, req)
 
       return Response.json({
         message: 'Scan started',

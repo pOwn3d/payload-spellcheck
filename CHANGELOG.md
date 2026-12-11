@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 No schema change: nothing to migrate.
 
+### Changed
+
+- **`/validate`, `/fix`, `/fix-all` and `/bulk` follow the permissions of your collections.** An
+  account allowed by `access` now reads and changes only what its own collection and field access
+  allow. A scan reports a collection it may not read as failed.
+- **`field` on `/fix`** may only name the configured `contentField`.
+- **`access` must return exactly `true`.**
+
 ### Fixed
 
 - **`en`, `de` and `pt` now check spelling.** They are sent to LanguageTool as `en-US`, `de-DE` and

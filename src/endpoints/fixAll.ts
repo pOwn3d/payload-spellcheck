@@ -14,6 +14,7 @@ import type { SpellCheckPluginConfig, SpellCheckIssue } from '../types.js'
 import { applyFix } from './fixCore.js'
 import { recheckDocument } from '../utils/recheck.js'
 import { createAccessGuard } from './access.js'
+import { asCaller, isForbidden } from './callerAccess.js'
 
 export interface FixAllResult {
   /** Number of fixes successfully applied */
@@ -110,6 +111,7 @@ export function createFixAllHandler(
       const details: FixAllResult['details'] = new Array(fixableIssues.length)
       let applied = 0
       let failed = 0
+      let refusal: Error | null = null
 
       // Every offset here was computed on the text BEFORE any correction, and
       // applyFix re-reads the document from the database at each iteration. A
@@ -143,19 +145,30 @@ export function createFixAllHandler(
             },
             pluginConfig,
             req.payload.logger,
+            req,
           )
 
-          if (fixResult.success) {
+          if (fixResult.notFound) {
+            // Missing, or not readable by this caller: the stored issue quotes the
+            // document, so the answer does not repeat it.
+            failed++
+            details[index] = { original: '', replacement: '', success: false }
+          } else if (fixResult.success) {
             applied++
             details[index] = { original: issue.original, replacement, success: true }
           } else {
             failed++
             details[index] = { original: issue.original, replacement, success: false }
           }
-        } catch {
+        } catch (err) {
+          if (isForbidden(err)) refusal = err as Error
           failed++
           details[index] = { original: issue.original, replacement, success: false }
         }
+      }
+
+      if (refusal && applied === 0) {
+        return Response.json({ error: refusal.message }, { status: 403 })
       }
 
       // Single re-check after the batch. Each fix wrote with
@@ -171,7 +184,8 @@ export function createFixAllHandler(
             limit: 1,
             depth: 0,
             draft: true,
-            overrideAccess: true,
+            ...asCaller(req),
+            disableErrors: true,
           })
           if (refreshed.docs.length) {
             const outcome = await recheckDocument(req.payload, collection, refreshed.docs[0], pluginConfig)

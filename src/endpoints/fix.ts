@@ -3,6 +3,7 @@
  *
  * POST /api/spellcheck/fix
  * Body: { id, collection, original, replacement, offset?, length?, field? }
+ * `field` may only name the configured content field.
  *
  * Delegates to fixCore.applyFix() for the actual fix logic.
  */
@@ -12,6 +13,7 @@ import type { SpellCheckPluginConfig } from '../types.js'
 import { applyFix } from './fixCore.js'
 import { realignStoredResult } from '../utils/realignIssues.js'
 import { createAccessGuard } from './access.js'
+import { isForbidden } from './callerAccess.js'
 
 export function createFixHandler(
   pluginConfig: SpellCheckPluginConfig,
@@ -55,11 +57,17 @@ export function createFixHandler(
         return Response.json({ error: 'id must be a non-empty string' }, { status: 400 })
       }
 
+      const contentField = pluginConfig.contentField || 'content'
+      if (field && field !== contentField) {
+        return Response.json({ error: `field must be "${contentField}"` }, { status: 400 })
+      }
+
       const result = await applyFix(
         req.payload,
-        { id, collection, original, replacement, offset, length, field },
+        { id, collection, original, replacement, offset, length },
         pluginConfig,
         req.payload.logger,
+        req,
       )
 
       // The write above carries `context: { skipSpellcheck: true }`, so the
@@ -85,6 +93,7 @@ export function createFixHandler(
       return Response.json(result)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Internal server error'
+      if (isForbidden(error)) return Response.json({ error: message }, { status: 403 })
       req.payload.logger.error(`[spellcheck/fix] Error: ${message}`)
       return Response.json({ error: message }, { status: 500 })
     }

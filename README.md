@@ -164,13 +164,15 @@ npx payload generate:importmap
 > })
 > ```
 >
-> Do **not** write `access: (req) => Boolean(req.user)`. If your project has a second auth
-> collection — customers, members, partners — those accounts also carry a `payload-token`, and
-> `Boolean(req.user)` would hand them the drafts of every scanned collection plus the ability to
-> rewrite published documents through `/fix`. Always compare `req.user.collection` with the
-> collection that backs your admin panel (`config.admin.user`, usually `users`). The plugin now
-> enforces that comparison itself, before your `access` function runs, so a permissive snippet is no
-> longer an open door — but the explicit check is still what you should ship.
+> `access` says who may **use spellcheck**; it grants nothing on your content. `/validate`, `/fix`,
+> `/fix-all` and `/bulk` read and write your collections with the caller's own Payload permissions
+> (collection and field access). The function must return exactly `true`: an `async` function
+> returns a promise and is refused.
+>
+> Do **not** write `access: (req) => Boolean(req.user)`. It lets every account of your admin
+> collection use the plugin, including the stored results, which quote the checked documents (see
+> [Collections](#collections)). The plugin always refuses accounts from another auth collection
+> (customers, members, partners), before your `access` function runs.
 
 The plugin then:
 
@@ -465,6 +467,10 @@ Paths below assume the default `endpointBasePath` (`/spellcheck`) and Payload's 
 Exceeding a rate limit answers `429` with `Retry-After` — the access check runs first, so an
 anonymous or unauthorised caller always gets `403`, never `429`, and never reaches the rate limiter.
 
+Passing that check is not enough to touch content: the endpoints below apply the read and update
+access of your collections, and of their fields, to the caller. The dictionary and the stored results
+are the plugin's own data and only depend on `access`.
+
 | Method | Path | Rate limit | What it does |
 |--------|------|-----------|--------------|
 | `POST` | `/api/spellcheck/validate` | 30/min | Check one document (`{ id, collection }`) or raw text (`{ text, language? }`, 50 000 chars max) |
@@ -518,7 +524,7 @@ anonymous or unauthorised caller always gets `403`, never `429`, and never reach
 ```
 
 `403` when the collection is not in the plugin's `collections`, `404` when the document does not
-exist, `400` when the text exceeds 50 000 characters, `502` with `{ "checkFailed": true }` when
+exist or the caller may not read it, `400` when the text exceeds 50 000 characters, `502` with `{ "checkFailed": true }` when
 LanguageTool is unreachable.
 
 ### POST `/api/spellcheck/fix`
@@ -537,8 +543,11 @@ LanguageTool is unreachable.
 
 `offset` and `length` target the correction precisely. The endpoint falls back to rewriting the
 first matching substring of the document when they are missing — and also when they are supplied but
-neither the exact offset nor the drift search finds `original` there. `field` restricts the search to
-one top-level field.
+neither the exact offset nor the drift search finds `original` there. `field` is optional and may
+only name the configured `contentField`; anything else answers `400`.
+
+`403` when the caller may not update the document. A document the caller may not read, or a field the
+caller may not update, answers `success: false` and nothing changes.
 
 **Response** (`FixResult`):
 
@@ -587,7 +596,8 @@ batch, but only when at least one fix was applied: a batch where everything fail
 `rechecked: false` and leaves the stored result as it was.
 
 **Response** (`FixAllResult`): `{ "applied": 4, "failed": 1, "details": [...], "rechecked": true }`.
-`404` when the document has no stored result yet.
+`403` when the caller may not update the document, `404` when the document has no stored result yet.
+When the caller may not read the document, `details` does not quote it.
 
 ### POST `/api/spellcheck/bulk`
 
@@ -678,6 +688,10 @@ Both collections are created by the plugin and hidden from the admin nav. Since 
 the endpoints' `access` check for read, create, update and delete: admin-only by default. The plugin
 writes to them internally with `overrideAccess: true`, so tightening the gate does not affect scans
 or fixes.
+
+A stored result holds the title and short excerpts of its document, and every account passing
+`access` can read all of them, whatever its permissions on the document. Only give `access` to people
+who may see that.
 
 | Slug | Role | Read / write |
 |------|------|--------------|

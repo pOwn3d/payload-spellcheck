@@ -13,6 +13,7 @@ import { runClaudeCheck } from '../engine/claude.js'
 import { deletionMark } from '../utils/upsertResult.js'
 import { buildCheckResult, saveCheckResult } from '../utils/storeResult.js'
 import { createAccessGuard } from './access.js'
+import { asCaller } from './callerAccess.js'
 
 /** Maximum text length accepted for validation (characters) */
 const MAX_TEXT_LENGTH = 50_000
@@ -81,7 +82,9 @@ export function createValidateHandler(
           limit: 1,
           depth: 0,
           draft: true,
-          overrideAccess: true,
+          ...asCaller(req),
+          // A document the caller may not read is answered like a missing one.
+          disableErrors: true,
         })
         if (!findResult.docs.length) {
           return Response.json({ error: 'Document not found' }, { status: 404 })

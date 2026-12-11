@@ -3,13 +3,14 @@
  * Applies a spelling correction to a document at a given offset.
  */
 
-import type { Payload } from 'payload'
+import type { Payload, PayloadRequest } from 'payload'
 import type { SpellCheckPluginConfig } from '../types.js'
 import {
   collectLexicalPieces,
   extractAllTextFromDocWithSources,
   type TextSegment,
 } from '../engine/lexicalParser.js'
+import { asCaller } from './callerAccess.js'
 import { type LexicalNode, PLAIN_TEXT_KEYS } from '../engine/shared.js'
 
 // ─── Offset-based Lexical tree fix ──────────────────────────────────────
@@ -207,7 +208,6 @@ export interface FixParams {
   replacement: string
   offset?: number
   length?: number
-  field?: string
   /**
    * Refuse every heuristic fallback (closest-match search, substring replace)
    * and only apply the fix when `fullText.slice(offset, offset + length)`
@@ -224,6 +224,8 @@ export interface FixResult {
   replacement: string
   method?: string
   error?: string
+  /** The document does not exist, or the caller may not read it. */
+  notFound?: boolean
   /**
    * Where the correction was written: 'draft' when the document had a pending
    * draft (the published version is left untouched), 'published' otherwise.
@@ -242,16 +244,18 @@ export interface FixResult {
 
 /**
  * Apply a single fix to a document. Core logic used by both fix and fixAll endpoints.
- * Fetches the document, applies the fix, and saves it.
+ * Fetches the document, applies the fix, and saves it, with the permissions of
+ * `caller`: a refused update throws Payload's Forbidden error.
  */
 export async function applyFix(
   payload: Payload,
   params: FixParams,
   pluginConfig: SpellCheckPluginConfig,
   logger?: { info: (msg: string) => void; warn: (msg: string) => void },
+  caller?: PayloadRequest,
 ): Promise<FixResult> {
-  const { id, collection, original, replacement, offset, length, field, strict = false } = params
-  const contentField = field || pluginConfig.contentField || 'content'
+  const { id, collection, original, replacement, offset, length, strict = false } = params
+  const contentField = pluginConfig.contentField || 'content'
 
   const findResult = await payload.find({
     collection,
@@ -259,11 +263,20 @@ export async function applyFix(
     limit: 1,
     depth: 0,
     draft: true,
-    overrideAccess: true,
+    ...asCaller(caller),
+    // A document the caller may not read is not found.
+    disableErrors: true,
   })
 
   if (!findResult.docs.length) {
-    return { success: false, fixesApplied: 0, original, replacement, error: 'Document not found' }
+    return {
+      success: false,
+      fixesApplied: 0,
+      original,
+      replacement,
+      error: 'Document not found',
+      notFound: true,
+    }
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -384,16 +397,31 @@ export async function applyFix(
   // Mirror the state we read instead.
   const isPendingDraft = doc._status === 'draft'
 
-  await payload.update({
+  const saved = await payload.update({
     collection,
     id,
     data: updateData,
-    overrideAccess: true,
+    depth: 0,
+    ...asCaller(caller),
     ...(isPendingDraft ? { draft: true } : {}),
     // Anti-loop: this update must not re-trigger the afterChange spellcheck,
     // which would fire a full LanguageTool request per corrected word.
     context: { skipSpellcheck: true },
   })
+
+  // Payload drops, without an error, the fields this caller may not update.
+  if (
+    replacement !== original &&
+    extractAllTextFromDocWithSources(saved, contentField).fullText === fullText
+  ) {
+    return {
+      success: false,
+      fixesApplied: 0,
+      original,
+      replacement,
+      error: 'The correction was not saved: this field cannot be changed with your permissions',
+    }
+  }
 
   return {
     success: true,
