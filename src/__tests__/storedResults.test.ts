@@ -406,6 +406,26 @@ describe('what a check stores, whatever the path', () => {
   })
 })
 
+describe('AI remarks across writing systems', () => {
+  it.each([
+    ['a curly apostrophe the model straightened', 'Voyez l’offre du moment.', "l'offre du moment", "l'offre"],
+    ['a remark quoting only its excerpt', 'Voyez l’offre du moment.', "l'offre du moment", 'phrase absente'],
+    ['a phrase in Japanese, written without spaces', 'これは長すぎる文章です。', 'これは長すぎる文章', '長すぎる'],
+    ['a phrase in Chinese, written without spaces', '这是一个很长的句子。', '一个很长的句子', '很长'],
+  ])('keeps one with %s after a save without change', async (_name, value, context, original) => {
+    stubEngines([{ ...remark, context, original }])
+    const db = database([page(1, value)])
+    const { call, save } = plugin(db, AI)
+    await call('validate', 'post', { id: 1, collection: 'pages' })
+    const before = db.result(1).issues
+    expect(before).toHaveLength(1)
+
+    await save(1)
+
+    expect(db.result(1).issues).toEqual(before)
+  })
+})
+
 describe('/validate with raw text', () => {
   it('answers about the text and leaves the stored result of the document alone', async () => {
     stubEngines()
