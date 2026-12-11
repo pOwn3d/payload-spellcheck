@@ -89,12 +89,18 @@ function countSyllablesEn(word: string): number {
 
 /** Split text into sentences (handles ., !, ?, and common abbreviations) */
 function splitSentences(text: string): string[] {
-  // Split on sentence-ending punctuation followed by whitespace or end of string
-  const raw = text
+  // Odd items are the punctuation runs, even items the text between them
+  const parts = text
     .replace(/\n+/g, '. ')  // Treat newlines as sentence boundaries
-    .split(/[.!?]+\s+|[.!?]+$/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0)
+    .split(/([.!?]+)/)
+
+  // A run ends a sentence when whitespace or the end of the string follows it
+  const sentences = ['']
+  parts.forEach((part, i) => {
+    if (i % 2 === 1 && /^(?:\s|$)/.test(parts[i + 1])) sentences.push('')
+    else sentences[sentences.length - 1] += part
+  })
+  const raw = sentences.map((s) => s.trim()).filter((s) => s.length > 0)
 
   return raw.length > 0 ? raw : [text]
 }
