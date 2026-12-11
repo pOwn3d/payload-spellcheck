@@ -62,7 +62,7 @@ const SKIP_PATTERNS = [
   /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/, // Emails
   /^[A-Z][a-z]+[A-Z]/,           // CamelCase (JavaScript, TypeScript)
   /^[A-Z]{2,}$/,                  // All caps abbreviations (API, CSS, SEO)
-  /^\d+[\d.,]*$/,                 // Numbers
+  /^\d[\d.,]*$/,                 // Numbers
   /^\d+[a-zA-Z]+$/,              // Numbers with units (80px, 24h, mp3)
   /^[#@]/,                        // Hashtags, mentions
   /^[€$£¥]/,                      // Currency amounts

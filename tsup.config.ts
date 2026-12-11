@@ -54,13 +54,14 @@ export default defineConfig([
     clean: false,
     onSuccess: async () => {
       // Prepend "use client" to individual component files (NOT the barrel client.js)
-      const { readdirSync, readFileSync, writeFileSync, statSync } = await import('fs')
+      const { readdirSync, readFileSync, writeFileSync } = await import('fs')
       const { join } = await import('path')
 
       function addUseClient(dir: string) {
-        for (const file of readdirSync(dir)) {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          const file = entry.name
           const path = join(dir, file)
-          if (statSync(path).isDirectory()) { addUseClient(path); continue }
+          if (entry.isDirectory()) { addUseClient(path); continue }
           if (!file.endsWith('.js')) continue
           const content = readFileSync(path, 'utf-8')
           if (!content.startsWith('"use client"')) {
