@@ -31,6 +31,9 @@ export interface SpellcheckTranslations {
   ignore: string
   autoChecked: string
 
+  /** Precedes the link to languagetool.org. Optional, like the error boundary strings. */
+  poweredBy?: string
+
   // Issue card
   suggestion: string
   noSuggestion: string
@@ -91,6 +94,7 @@ const fr: SpellcheckTranslations = {
   fix: 'Corriger',
   ignore: 'Ignorer',
   autoChecked: 'Vérifié automatiquement',
+  poweredBy: 'Vérification par',
 
   suggestion: 'Suggestion',
   noSuggestion: 'Aucune suggestion',
@@ -145,6 +149,7 @@ const en: SpellcheckTranslations = {
   fix: 'Fix',
   ignore: 'Ignore',
   autoChecked: 'Auto-checked',
+  poweredBy: 'Checked by',
 
   suggestion: 'Suggestion',
   noSuggestion: 'No suggestion',

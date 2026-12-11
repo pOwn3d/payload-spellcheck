@@ -92,6 +92,15 @@ const styles = {
     borderRadius: '4px',
     marginBottom: '12px',
   } as React.CSSProperties,
+  attribution: {
+    marginTop: '8px',
+    fontSize: '11px',
+    color: 'var(--theme-elevation-500)',
+  } as React.CSSProperties,
+  attributionLink: {
+    color: 'inherit',
+    textDecoration: 'underline',
+  } as React.CSSProperties,
   readability: {
     padding: '8px',
     marginBottom: '12px',
@@ -366,6 +375,13 @@ const SpellCheckFieldInner: React.FC = () => {
           Cliquez sur "Vérifier" pour analyser le contenu
         </div>
       )}
+
+      <div style={styles.attribution}>
+        {t.poweredBy ?? 'Vérification par'}{' '}
+        <a href="https://languagetool.org" target="_blank" rel="noopener" style={styles.attributionLink}>
+          LanguageTool
+        </a>
+      </div>
     </div>
   )
 }

@@ -323,7 +323,7 @@ export const spellcheckPlugin =
     //    schema (push:true missing columns).
     //
     // With no `languageToolUrl`, every save of a scanned document — drafts and
-    // never-published edits included — POSTs up to 18 000 characters of the
+    // never-published edits included — POSTs the extracted text of the
     // document to https://api.languagetool.org, a third party the host has not
     // contracted with and cannot list in its processing register. That is a
     // deliberate default (the plugin works out of the box), but it must not be

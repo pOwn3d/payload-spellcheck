@@ -32,7 +32,8 @@ that scans every document of the configured collections, and a one-click fix tha
 Lexical JSON in place at the exact offset LanguageTool reported.
 
 Spelling and grammar come from [LanguageTool](https://languagetool.org/) — the free public API needs
-no key, and a self-hosted instance is a one-line option. Claude can be enabled on top for what a
+no key but [forbids automated requests](#limits-of-the-public-api), and a self-hosted instance is a
+one-line option. Claude can be enabled on top for what a
 grammar checker cannot see (tone, coherence, missing words); it never replaces LanguageTool. False
 positives are absorbed by a dictionary that lives half in the config and half in the database, so an
 editor can whitelist a brand name without a deploy.
@@ -193,7 +194,9 @@ spellcheckPlugin({
   // Rich text field name (default: 'content')
   contentField: 'content',
 
-  // LanguageTool language code (default: 'fr')
+  // LanguageTool language code (default: 'fr'). 'en', 'de' and 'pt' are sent as
+  // 'en-US', 'de-DE' and 'pt-PT': without a variant LanguageTool checks no
+  // spelling. Write 'en-GB', 'pt-BR'… to choose another one.
   language: 'fr',
 
   // ── Filtering ──────────────────────────────────────
@@ -237,7 +240,7 @@ spellcheckPlugin({
 |--------|------|---------|-------------|
 | `collections` | `string[]` | `['pages', 'posts']` | Collections to check. Also the allowlist every endpoint validates its `collection` against |
 | `contentField` | `string` | `'content'` | Rich text field to extract |
-| `language` | `string` | `'fr'` | LanguageTool language code |
+| `language` | `string` | `'fr'` | LanguageTool language code. A bare `en`, `de` or `pt` is sent as `en-US`, `de-DE`, `pt-PT` |
 | `checkOnSave` | `boolean` | `true` | Add the `afterChange` auto-check hook |
 | `addSidebarField` | `boolean` | `true` | Add the sidebar field to the editor |
 | `addDashboardView` | `boolean` | `true` | Register the `/admin/spellcheck` view |
@@ -292,7 +295,7 @@ spellcheckPlugin({
 |--------|------|---------|-------------|
 | `timeouts.languageTool` | `number` | `30000` | LanguageTool request timeout (ms) |
 | `timeouts.claude` | `number` | `60000` | Claude request timeout (ms) |
-| `timeouts.maxTextLengthLanguageTool` | `number` | `18000` | Max characters sent to LanguageTool (text is truncated) |
+| `timeouts.maxTextLengthLanguageTool` | `number` | `18000` | Max characters per LanguageTool request (a longer text is split) |
 | `timeouts.maxTextLengthClaude` | `number` | `8000` | Max characters sent to Claude (text is truncated) |
 | `timeouts.bulkRateLimitDelay` | `number` | `3000` | Delay between LanguageTool calls during a bulk scan (ms) |
 | `timeouts.bulkStaleTimeout` | `number` | `600000` | A bulk job with no progress for this long is declared dead (ms) |
@@ -333,9 +336,28 @@ points at.
 ### LanguageTool
 
 - Default endpoint: `POST https://api.languagetool.org/v2/check` — free, no authentication
-- Text truncated to 18 000 characters (`timeouts.maxTextLengthLanguageTool`)
+- A text longer than 18 000 characters (`timeouts.maxTextLengthLanguageTool`) is checked in several
+  requests, cut after a line, a sentence or a word. If one of them fails, the whole check fails
+- A bare `en`, `de` or `pt` is sent with a variant (`en-US`, `de-DE`, `pt-PT`)
 - 30 s request timeout (`timeouts.languageTool`)
-- 3 s between calls during a bulk scan (`timeouts.bulkRateLimitDelay`)
+- A `429` is retried up to 3 times, after the delay `Retry-After` announces (5, 10 then 20 s without
+  it). Every other request to that endpoint waits too
+- 3 s between documents during a bulk scan (`timeouts.bulkRateLimitDelay`)
+
+### Limits of the public API
+
+The [terms of the free public API](https://dev.languagetool.org/public-http-api) allow, per IP
+address, 20 requests and 75 KB of text per minute, and 20 KB per request. They also say **"Do not
+send automated requests"**: the auto-check on save and the bulk scan are automated. Use them with a
+self-hosted instance (`languageToolUrl`) or an account that permits it; with the public API, set
+`checkOnSave: false` and keep to manual checks. The terms also ask for a visible link to
+[languagetool.org](https://languagetool.org), which the dashboard and the sidebar field display.
+
+When the endpoint is `api.languagetool.org`, the plugin keeps all its requests within those three
+limits, with one budget per server process (several processes behind one IP each have their own). A
+request waits for its turn: up to 60 s for `/validate` and `/fix-all`, 5 minutes for the auto-check,
+as long as needed for a bulk scan. Past that the check is reported as failed and the stored result is
+left alone. A self-hosted instance is not throttled.
 
 A failed call is never reported as a clean document: `/validate` answers `502` with
 `{ "checkFailed": true }`, the auto-check hook logs a warning and leaves the stored result alone, and
@@ -347,7 +369,7 @@ The plugin makes outbound calls with your document content. Know what leaves bef
 
 | Destination | When | What is sent | How to stop it |
 |-------------|------|--------------|----------------|
-| `https://api.languagetool.org/v2/check` (default) | Every save of a document in `collections` (`checkOnSave`), every `/validate`, every document of a bulk scan | Up to 18 000 characters of extracted text — title, hero, rich text, every layout block — **including drafts that were never published**, in clear, form-urlencoded, with no API key | Set `languageToolUrl` to a self-hosted LanguageTool, or `checkOnSave: false` to limit it to explicit checks |
+| `https://api.languagetool.org/v2/check` (default) | Every save of a document in `collections` (`checkOnSave`), every `/validate`, every document of a bulk scan | The extracted text — title, hero, rich text, every layout block, in full — **including drafts that were never published**, in clear, form-urlencoded, with no API key | Set `languageToolUrl` to a self-hosted LanguageTool, or `checkOnSave: false` to limit it to explicit checks |
 | `https://api.anthropic.com/v1/messages` | Only when `enableAiFallback: true` **and** `anthropicApiKey` is set | Up to 8 000 characters of the same extracted text | Leave `enableAiFallback` off (the default) |
 
 Nothing else leaves the host. Results are stored in your own database.
@@ -566,7 +588,8 @@ batch, but only when at least one fix was applied: a batch where everything fail
 { "force": true }
 ```
 
-Answers `{ "message": "Scan started", "status": "running" }` and runs in the background. `409` when a
+Answers `{ "message": "Scan started", "status": "running" }` and runs in the background. Only one
+scan runs at a time: `force` stops the previous one before starting. `409` when a
 scan is already running and `force` is not set — the body is the running job itself, in the `/status`
 shape, plus `"error": "Scan already in progress"`, so the caller can display the progress of the scan
 that blocks it. `403` when `collection`, or any `ids[]` entry, names a collection outside the
@@ -587,6 +610,8 @@ others are limited to published documents.
   "totalIssues": 87,
   "totalDocuments": 12,
   "failed": 1,
+  "lastFailure": "LanguageTool API error: 429 Too Many Requests",
+  "failedCollections": [],
   "averageScore": 0,
   "startedAt": "2026-09-07T20:30:00.000Z",
   "completedAt": null,
@@ -595,7 +620,9 @@ others are limited to published documents.
 }
 ```
 
-`failed` counts documents whose check could not run. `lastActivity` is the epoch timestamp (ms) of
+`failed` counts documents whose check could not run or be stored, `lastFailure` gives the latest
+reason and `failedCollections` names the collections that could not be read; the dashboard displays
+all three. `averageScore` is `null` when every attempted check failed. `lastActivity` is the epoch timestamp (ms) of
 the last progress update: a job with no progress for `bulkStaleTimeout` flips to `status: 'error'`
 with `error: 'Scan timed out (no progress)'`, and the flip happens on the next `/status` or `/bulk`
 call, not on a timer.

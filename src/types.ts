@@ -164,7 +164,7 @@ export interface SpellCheckPluginConfig {
     languageTool?: number
     /** Claude API request timeout in ms (default: 60000) */
     claude?: number
-    /** Max text length sent to LanguageTool in characters (default: 18000) */
+    /** Max characters per LanguageTool request; a longer text is split (default: 18000) */
     maxTextLengthLanguageTool?: number
     /** Max text length sent to Claude in characters (default: 8000) */
     maxTextLengthClaude?: number

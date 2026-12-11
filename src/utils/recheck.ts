@@ -8,7 +8,7 @@
 import type { Payload } from 'payload'
 import type { SpellCheckPluginConfig } from '../types.js'
 import { extractAllTextFromDoc, countWords } from '../engine/lexicalParser.js'
-import { runLanguageToolCheck } from '../engine/languagetool.js'
+import { runLanguageToolCheck, type LanguageToolCheckOptions } from '../engine/languagetool.js'
 import { filterFalsePositives, calculateScore } from '../engine/filters.js'
 import { upsertSpellcheckResult, findSpellcheckResult } from './upsertResult.js'
 import { filterIgnoredIssues, type IgnoredIssue } from './filterIgnored.js'
@@ -29,6 +29,7 @@ export async function recheckDocument(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   doc: any,
   pluginConfig: SpellCheckPluginConfig,
+  options?: LanguageToolCheckOptions,
 ): Promise<RecheckOutcome> {
   const contentField = pluginConfig.contentField || 'content'
   const language = pluginConfig.language || 'fr'
@@ -38,7 +39,7 @@ export async function recheckDocument(
 
   const wordCount = countWords(text)
 
-  const outcome = await runLanguageToolCheck(text, language, pluginConfig, payload.logger)
+  const outcome = await runLanguageToolCheck(text, language, pluginConfig, payload.logger, options)
   if (!outcome.ok) return { ok: false, reason: outcome.reason }
 
   let issues = await filterFalsePositives(outcome.issues, pluginConfig, payload)

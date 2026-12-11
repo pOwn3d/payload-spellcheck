@@ -43,6 +43,7 @@ export default defineConfig([
       // every component that wraps itself in the boundary.
       'src/components/ErrorBoundary.tsx',
       'src/components/useSpellcheckI18n.ts',
+      'src/components/scanSummary.ts',
       // Utility modules imported by components (must be emitted for bundle:false)
       'src/i18n.ts',
       'src/types.ts',

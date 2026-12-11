@@ -20,7 +20,7 @@ function okResponse(matches: unknown[] = []): Response {
 }
 
 function failResponse(status: number): Response {
-  return { ok: false, status, statusText: 'Too Many Requests', json: async () => ({}) } as unknown as Response
+  return { ok: false, status, statusText: 'Too Many Requests', headers: new Headers(), json: async () => ({}) } as unknown as Response
 }
 
 interface FakePayload {
@@ -64,8 +64,16 @@ afterEach(() => {
 
 describe('runLanguageToolCheck', () => {
   it('reports a failure instead of an empty issue list', async () => {
+    vi.useFakeTimers()
     vi.stubGlobal('fetch', vi.fn(async () => failResponse(429)))
-    const outcome = await runLanguageToolCheck('Bonjour le monde', 'fr', {})
+    // A 429 is retried before the failure is reported.
+    // Its own endpoint: the pause a 429 imposes must not reach the other tests.
+    const check = runLanguageToolCheck('Bonjour le monde', 'fr', {
+      languageToolUrl: 'http://throttled.test/v2/check',
+    })
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    const outcome = await check
+    vi.useRealTimers()
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) expect(outcome.reason).toContain('429')
   })

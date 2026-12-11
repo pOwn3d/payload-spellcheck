@@ -5,6 +5,30 @@ All notable changes to `@consilioweb/payload-spellcheck` will be documented in t
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+No schema change: nothing to migrate.
+
+### Fixed
+
+- **`en`, `de` and `pt` now check spelling.** They are sent to LanguageTool as `en-US`, `de-DE` and
+  `pt-PT`; an explicit variant is kept.
+- **Regional codes are read by their language.** `en-US` gets the English readability formula, and
+  Claude is told the right language for `fr-FR`, `de-DE` and the like.
+- **Long documents are checked in full.** Text past 18 000 characters was silently ignored; it is
+  now sent in several requests. More content therefore reaches LanguageTool than before.
+- **A forced bulk scan stops the previous one** instead of running beside it, and a refused request
+  no longer stops anything.
+- **Scan failures are visible in the dashboard**, with the latest reason. `/status` gains
+  `lastFailure` and `failedCollections`, and `averageScore` is `null` when every check failed.
+
+### Changed
+
+- **Requests to the public LanguageTool API stay within its published limits** and a `429` is
+  retried. A check may now wait for its turn.
+- The dashboard and the sidebar field link to languagetool.org, and the README states that the
+  public API forbids automated requests.
+
 ## [0.18.1] - 2026-09-29
 
 Maintenance release. No change to the plugin's runtime code, options or schema: nothing to migrate.

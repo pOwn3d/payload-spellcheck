@@ -5,6 +5,7 @@
  */
 
 import type { SpellCheckIssue, SpellCheckPluginConfig } from '../types.js'
+import { englishLanguageName } from './language.js'
 
 const ANTHROPIC_API = 'https://api.anthropic.com/v1/messages'
 const DEFAULT_REQUEST_TIMEOUT = 60_000
@@ -56,7 +57,7 @@ export async function runClaudeCheck(
     ? text.slice(0, maxTextLength)
     : text
 
-  const langLabel = language === 'fr' ? 'French' : 'English'
+  const langLabel = englishLanguageName(language)
 
   // The analysed text is untrusted: it is document content, which may have been
   // written by a contributor without publish rights, imported from a feed, or
@@ -70,7 +71,7 @@ export async function runClaudeCheck(
   // nothing to cover and each one was a way back out of the fence.
   const fencedText = truncatedText.replace(FENCE_TAG, '')
 
-  const prompt = `Analyze this ${langLabel} web content for semantic issues ONLY (NOT spelling/grammar — a separate tool handles that). Check for:
+  const prompt = `Analyze this ${langLabel ? `${langLabel} ` : ''}web content for semantic issues ONLY (NOT spelling/grammar — a separate tool handles that). Check for:
 1. Inconsistent tone or register (formal vs informal mixing)
 2. Incoherent statements or contradictions
 3. Awkward phrasing that a spellchecker wouldn't catch

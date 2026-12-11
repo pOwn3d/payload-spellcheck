@@ -8,6 +8,7 @@
 
 import React, { useState, useEffect, useCallback, useRef, useId } from 'react'
 import { IssueCard } from './IssueCard.js'
+import { formatScanProgress, formatScanSummary, hasScanFailures } from './scanSummary.js'
 import type { SpellCheckIssue, SpellCheckResult } from '../types.js'
 import type { ReadabilityResult } from '../engine/readability.js'
 
@@ -53,6 +54,10 @@ const styles = {
     fontSize: '14px',
     color: 'var(--theme-elevation-500)',
     marginTop: '4px',
+  } as React.CSSProperties,
+  attribution: {
+    color: 'inherit',
+    textDecoration: 'underline',
   } as React.CSSProperties,
   scanBtn: {
     padding: '10px 20px',
@@ -409,13 +414,9 @@ export const SpellCheckDashboard: React.FC = () => {
           setScanCurrent(data.current || 0)
           setScanTotal(data.total || 0)
           setScanCurrentDoc(data.currentDoc || '')
-          setScanProgress(
-            `Analyse en cours... ${data.current}/${data.total} — ${data.currentDoc || ''}`,
-          )
+          setScanProgress(formatScanProgress(data))
         } else if (data.status === 'completed') {
-          setScanProgress(
-            `Terminé — ${data.totalDocuments} documents, ${data.totalIssues} problèmes, score moyen ${data.averageScore}`,
-          )
+          setScanProgress(formatScanSummary(data))
           setScanning(false)
           setScanCurrent(0)
           setScanTotal(0)
@@ -452,9 +453,10 @@ export const SpellCheckDashboard: React.FC = () => {
           setScanCurrent(data.current || 0)
           setScanTotal(data.total || 0)
           setScanCurrentDoc(data.currentDoc || '')
-          setScanProgress(
-            `Analyse en cours... ${data.current}/${data.total} — ${data.currentDoc || ''}`,
-          )
+          setScanProgress(formatScanProgress(data))
+        } else if (data.status === 'completed' && hasScanFailures(data)) {
+          // Failures stay visible to someone who comes back after the scan.
+          setScanProgress(formatScanSummary(data))
         }
       })
       .catch(() => { /* ignore */ })
@@ -925,7 +927,11 @@ export const SpellCheckDashboard: React.FC = () => {
         <div>
           <h1 style={styles.title}>Correcteur orthographique</h1>
           <p style={styles.description}>
-            Analyse orthographique et grammaticale du contenu via LanguageTool
+            Analyse orthographique et grammaticale du contenu via{' '}
+            {/* Link asked for by the terms of the public API: visible, no nofollow. */}
+            <a href="https://languagetool.org" target="_blank" rel="noopener" style={styles.attribution}>
+              LanguageTool
+            </a>
           </p>
         </div>
         {activeTab === 'results' && (

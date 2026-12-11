@@ -11,6 +11,7 @@ import { runLanguageToolCheck } from '../engine/languagetool.js'
 import { runClaudeCheck } from '../engine/claude.js'
 import { filterFalsePositives, calculateScore } from '../engine/filters.js'
 import { analyzeReadability, type ReadabilityResult } from '../engine/readability.js'
+import { readabilityLanguage } from '../engine/language.js'
 import { checkConsistency, type ConsistencyIssue } from '../engine/consistency.js'
 import { upsertSpellcheckResult, findSpellcheckResult } from '../utils/upsertResult.js'
 import { filterIgnoredIssues, type IgnoredIssue } from '../utils/filterIgnored.js'
@@ -48,7 +49,8 @@ export function createValidateHandler(
         return Response.json({ error: 'Collection not allowed' }, { status: 403 })
       }
 
-      const language = bodyLanguage || pluginConfig.language || 'fr'
+      const language =
+        (typeof bodyLanguage === 'string' && bodyLanguage) || pluginConfig.language || 'fr'
       const contentField = pluginConfig.contentField || 'content'
       let textToCheck: string
 
@@ -161,7 +163,7 @@ export function createValidateHandler(
       const score = calculateScore(wordCount, issues.length)
 
       // Run readability analysis
-      const readability = analyzeReadability(textToCheck, (language === 'en' ? 'en' : 'fr') as 'fr' | 'en')
+      const readability = analyzeReadability(textToCheck, readabilityLanguage(language))
 
       // Run consistency check
       const consistency = checkConsistency(textToCheck)
