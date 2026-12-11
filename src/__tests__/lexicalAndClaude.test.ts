@@ -189,6 +189,33 @@ describe('blocks inside rich text', () => {
   })
 })
 
+describe('relationships populated inside a block', () => {
+  // What a save with the default depth hands to the hook, against depth: 0.
+  const other = {
+    id: 7,
+    title: 'AUTRE maisson',
+    content: lexical(para(text('texte privé d’une autre note'))),
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  }
+  const withRef = (ref: unknown) => ({
+    id: 1,
+    content: lexical(block({ blockType: 'banner', id: 'a', title: 'Titre', ref }), para(text('apres fautte'))),
+    layout: [{ blockType: 'cta', id: 'b', heading: 'Accroche', ref, many: [ref], nested: { ref } }],
+  })
+
+  it('reads only the document itself, at the offsets of a depth 0 read', () => {
+    expect(extractAllTextFromDoc(withRef(other))).toBe(extractAllTextFromDoc(withRef(7)))
+    expect(extractAllTextFromDoc(withRef(other))).toBe('Titre\napres fautte\nAccroche')
+  })
+
+  it('still reads array rows, which carry an id but are no document', () => {
+    const doc = { id: 1, layout: [{ blockType: 'list', columns: [{ id: 'c1', heading: 'Une colonne' }] }] }
+
+    expect(extractAllTextFromDoc(doc)).toBe('Une colonne')
+  })
+})
+
 describe('reading Claude’s answer', () => {
   const issue = { message: 'm', context: 'un texte', original: 'texte', suggestion: 'écrit', category: 'TONE' }
 

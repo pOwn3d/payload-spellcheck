@@ -24,6 +24,8 @@ No schema change: nothing to migrate.
 - **Words are no longer glued** around line breaks, tabs, quotes and nested lists.
 - **Blocks inside rich text are checked** and can be corrected. Documents with such content have
   new offsets: run a bulk scan to refresh the stored results.
+- **A save no longer reads the text of related documents** populated inside a block, which shifted
+  every following offset.
 - **A cut, refused or unreadable Claude answer is a failure** instead of "no issue", and the answer
   is read even when a thinking block comes first.
 - **A deleted document takes its stored result with it**, title and excerpts included. A full scan

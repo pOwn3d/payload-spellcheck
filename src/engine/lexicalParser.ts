@@ -135,6 +135,11 @@ function walkBlock(
 
   const record = obj as Record<string, unknown>
 
+  // A relationship or upload populated by the read (depth > 0) is another
+  // document: its text is not part of this one, and a depth 0 read has only its
+  // id there. Array rows and blocks carry an id too, but no timestamp.
+  if (depth > 0 && 'id' in record && ('createdAt' in record || 'updatedAt' in record)) return
+
   for (const [key, value] of Object.entries(record)) {
     if (SKIP_KEYS.has(key)) continue
 
