@@ -51,12 +51,13 @@ function database(main: Any[], drafts: Any[] = [], versioned = false) {
     logger: { info() {}, warn() {}, error: vi.fn() },
     config: { admin: { user: 'users' } },
     collections: { pages: { config: { versions: versioned ? { drafts: {} } : {} } } },
-    find: async ({ collection, where, draft, limit = 10, page: number = 1 }: Any) => {
+    find: async ({ collection, where, draft, trash, limit = 10, page: number = 1 }: Any) => {
       // 'pages:by-id' fails only the queries that look documents up by id.
       if (failing.has(collection) || (where?.id && failing.has(`${collection}:by-id`))) {
         throw new Error(`cannot read ${collection}`)
       }
-      let rows = tables[collection] ?? []
+      // Trashed documents are only returned on request, as Payload does.
+      let rows = (tables[collection] ?? []).filter((r) => trash || !r.deletedAt)
       if (draft) {
         rows = rows.filter((r) => !unversioned.has(r.id)).map((r) => drafts.find((d) => d.id === r.id) ?? r)
       }
@@ -270,6 +271,17 @@ describe('deleted documents', () => {
     expect(db.tables[RESULTS].map((r) => r.docId)).toEqual(['1'])
   })
 
+  it('are not confused with documents in the trash', async () => {
+    stubEngines()
+    const db = database([page(1, 'Une page'), page(2, 'À la corbeille', { deletedAt: '2026-01-01' })])
+    const { scan } = plugin(db)
+    db.seed(2)
+
+    await scan()
+
+    expect(db.result(2)).toBeDefined()
+  })
+
   it.each(['pages', 'pages:by-id'])('are not guessed when %s cannot be read', async (broken) => {
     stubEngines()
     const db = database([page(1, 'Une page')])
@@ -425,6 +437,20 @@ describe('AI remarks across writing systems', () => {
     await save(1)
 
     expect(db.result(1).issues).toEqual(before)
+  })
+})
+
+describe('an AI remark whose phrase changes apostrophe style', () => {
+  it('quotes the text as it now is, so that /fix can find it', async () => {
+    stubEngines([{ ...remark, context: "voyez l'offre", original: "l'offre" }])
+    const db = database([page(1, "Voyez l'offre.")])
+    const { call, save } = plugin(db, AI)
+    await call('validate', 'post', { id: 1, collection: 'pages' })
+
+    db.tables.pages[0].content = lexical('Voyez l’offre.')
+    await save(1)
+
+    expect(db.result(1).issues[0].original).toBe('l’offre')
   })
 })
 

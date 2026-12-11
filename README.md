@@ -691,8 +691,10 @@ or fixes.
 A row is removed when its document is deleted; moving it to the trash keeps the row. The removal is
 part of the deletion's transaction: if it fails there (a schema that was not migrated, say), the
 deletion fails with that error. Without a transaction the document is deleted, the error is logged and
-the next full scan removes the row. A document whose
-text becomes empty keeps its previous row until it is checked again with some text.
+the next full scan removes the row.
+
+When the text of a document becomes empty, the save hook and the bulk scan leave its previous row as
+it is, whereas `/validate` overwrites it with an empty result (0 words, score 100).
 
 **`spellcheck-dictionary` fields** — `word` (text, unique, indexed, max 100, lower-cased on save),
 `addedBy` (relationship to `users`).
