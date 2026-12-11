@@ -3,20 +3,22 @@
  * POST /api/spellcheck/bulk — starts scan in background, returns immediately
  * GET  /api/spellcheck/status — returns current scan progress
  *
- * Sequential processing to respect LanguageTool rate limits (3s between requests).
+ * A scan reads the site's collections with the permissions of whoever started it.
+ * Sequential processing, one scan at a time: a forced restart aborts the scan it
+ * replaces. Requests share the outbound budget of engine/outbound.ts.
  * Scan continues server-side even if the user leaves the page.
  */
 
-import type { Payload, PayloadHandler, Where } from 'payload'
-import type { SpellCheckPluginConfig, SpellCheckResult } from '../types.js'
-import { extractAllTextFromDoc, countWords } from '../engine/lexicalParser.js'
+import type { Payload, PayloadHandler, PayloadRequest, Where } from 'payload'
+import type { SpellCheckPluginConfig } from '../types.js'
+import { extractAllTextFromDoc } from '../engine/lexicalParser.js'
 import { runLanguageToolCheck } from '../engine/languagetool.js'
-import { filterFalsePositives, calculateScore } from '../engine/filters.js'
-import { analyzeReadability } from '../engine/readability.js'
-import { checkConsistency } from '../engine/consistency.js'
-import { upsertSpellcheckResult, findSpellcheckResult } from '../utils/upsertResult.js'
-import { filterIgnoredIssues, type IgnoredIssue } from '../utils/filterIgnored.js'
+import { sleep } from '../engine/outbound.js'
+import { deletionMark } from '../utils/upsertResult.js'
+import { buildCheckResult, saveCheckResult } from '../utils/storeResult.js'
+import { purgeOrphanResults } from '../utils/purgeOrphans.js'
 import { createAccessGuard } from './access.js'
+import { asCaller } from './callerAccess.js'
 
 const DEFAULT_RATE_LIMIT_DELAY = 3_000 // 3 seconds between LanguageTool API calls
 const DEFAULT_STALE_TIMEOUT = 10 * 60 * 1000 // 10 minutes — consider job dead if no progress
@@ -33,14 +35,37 @@ const DEFAULT_STALE_TIMEOUT = 10 * 60 * 1000 // 10 minutes — consider job dead
  */
 const PAGE_SIZE = 200
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
 /** Query shape reused by both passes of a scan, per collection. */
 interface CollectionScanPlan {
   hasDrafts: boolean
+  /** Page through what is published, then read the latest version of each */
+  publishedOnly: boolean
   where: Where
+}
+
+/**
+ * The latest version of published documents. Asking for the latest versions
+ * that are published would drop every document with a pending draft.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function latestVersions(
+  payload: Payload,
+  collectionSlug: string,
+  published: any[],
+  caller: PayloadRequest,
+) {
+  const latest = await payload.find({
+    collection: collectionSlug,
+    where: { id: { in: published.map((doc) => doc.id) } },
+    limit: published.length,
+    depth: 0,
+    draft: true,
+    ...asCaller(caller),
+  })
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const byId = new Map(latest.docs.map((doc: any) => [String(doc.id), doc]))
+  // A document without any stored version is its own latest one.
+  return published.map((doc) => byId.get(String(doc.id)) ?? doc)
 }
 
 /** In-memory scan job state (single-process Node.js) */
@@ -51,9 +76,14 @@ interface ScanJob {
   currentDoc: string
   totalIssues: number
   totalDocuments: number
-  /** Documents whose check could not run (LanguageTool unreachable, query error) */
+  /** Documents whose check could not run or be stored */
   failed: number
-  averageScore: number
+  /** Why the latest failed document could not be checked */
+  lastFailure: string | null
+  /** Collections that could not be queried, in whole or in part */
+  failedCollections: string[]
+  /** null when every attempted check failed */
+  averageScore: number | null
   startedAt: string
   completedAt: string | null
   error: string | null
@@ -62,6 +92,17 @@ interface ScanJob {
 
 // Module-level state — persists across requests
 let currentJob: ScanJob | null = null
+/** Stops the loop that feeds `currentJob`. Kept apart: the job is sent as JSON. */
+let currentScan: AbortController | null = null
+
+/** End the running job and stop its loop. */
+function endRunningJob(reason: string): void {
+  if (!currentJob) return
+  currentJob.status = 'error'
+  currentJob.error = reason
+  currentJob.completedAt = new Date().toISOString()
+  currentScan?.abort()
+}
 
 /** Check if the current job is stale (no progress for staleTimeout) */
 function isJobStale(staleTimeout: number): boolean {
@@ -71,21 +112,21 @@ function isJobStale(staleTimeout: number): boolean {
 
 /** Reset the job if stale */
 function resetIfStale(staleTimeout: number = DEFAULT_STALE_TIMEOUT): void {
-  if (isJobStale(staleTimeout) && currentJob) {
-    currentJob.status = 'error'
-    currentJob.error = 'Scan timed out (no progress)'
-    currentJob.completedAt = new Date().toISOString()
-  }
+  if (isJobStale(staleTimeout)) endRunningJob('Scan timed out (no progress)')
 }
 
 /**
- * Run the bulk scan in background. Updates `currentJob` as it progresses.
+ * Run the bulk scan in background. Updates `job` as it progresses, and stops
+ * without writing anything more once `signal` aborts.
  */
 async function runBulkScan(
   payload: Payload,
   collectionsToScan: string[],
   idsFilter: Array<{ id: string; collection: string }> | null,
   pluginConfig: SpellCheckPluginConfig,
+  job: ScanJob,
+  signal: AbortSignal,
+  caller: PayloadRequest,
 ): Promise<void> {
   const language = pluginConfig.language || 'fr'
   const contentField = pluginConfig.contentField || 'content'
@@ -94,6 +135,14 @@ async function runBulkScan(
   // the whole run was the second half of the memory problem.
   let scoreSum = 0
   let scoredDocs = 0
+
+  const recordFailure = (reason: string) => {
+    job.failed++
+    job.lastFailure = reason
+  }
+  const recordFailedCollection = (slug: string) => {
+    if (!job.failedCollections.includes(slug)) job.failedCollections.push(slug)
+  }
 
   const configuredMaxDocs = pluginConfig.maxDocs
   const maxDocs =
@@ -118,7 +167,7 @@ async function runBulkScan(
 
         // `_status` only exists on collections with versions.drafts enabled.
         // Querying it elsewhere throws a QueryError from validateQueryPaths —
-        // which overrideAccess does NOT bypass — and a collection without drafts
+        // which access rules do not change — and a collection without drafts
         // is a perfectly ordinary configuration.
         const hasDrafts = Boolean(
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -131,16 +180,18 @@ async function runBulkScan(
             ? { _status: { equals: 'published' } }
             : {}
 
+        const publishedOnly = hasDrafts && !idsForCollection
+
         const countResult = await payload.find({
           collection: collectionSlug,
           limit: 1,
           depth: 0,
-          ...(hasDrafts ? { draft: true } : {}),
-          overrideAccess: true,
+          ...(hasDrafts && !publishedOnly ? { draft: true } : {}),
+          ...asCaller(caller),
           where,
         })
 
-        plans.set(collectionSlug, { hasDrafts, where })
+        plans.set(collectionSlug, { hasDrafts, publishedOnly, where })
         // `totalDocs` is what the counting query is for, but it is an optional
         // field of the adapter's answer: adding an `undefined` to the running
         // total turns it into NaN, and the dashboard then shows a progress bar
@@ -151,6 +202,7 @@ async function runBulkScan(
             ? countResult.totalDocs
             : 0
       } catch (collErr) {
+        recordFailedCollection(collectionSlug)
         payload.logger.error(
           `[spellcheck/bulk] Skipping collection "${collectionSlug}": ${collErr instanceof Error ? collErr.message : collErr}`,
         )
@@ -164,16 +216,13 @@ async function runBulkScan(
       totalToScan = maxDocs
     }
 
-    if (currentJob) {
-      currentJob.total = totalToScan
-      currentJob.lastActivity = Date.now()
-    }
+    job.total = totalToScan
+    job.lastActivity = Date.now()
 
     // Second pass: scan each document
     let processed = 0
     let totalIssues = 0
     let skipped = 0
-    let failed = 0
 
     for (const collectionSlug of collectionsToScan) {
       const plan = plans.get(collectionSlug)
@@ -183,8 +232,10 @@ async function runBulkScan(
       let done = false
 
       while (!done && processed < maxDocs) {
+        if (signal.aborted) return
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         let pageResult: { docs?: any[]; hasNextPage?: boolean }
+        const mark = deletionMark()
         try {
           pageResult = (await payload.find({
             collection: collectionSlug,
@@ -192,15 +243,19 @@ async function runBulkScan(
             page,
             depth: 0, // depth:0 — must match fix.ts for offset alignment
             // Read latest version (including unpublished edits)
-            ...(plan.hasDrafts ? { draft: true } : {}),
-            overrideAccess: true,
+            ...(plan.hasDrafts && !plan.publishedOnly ? { draft: true } : {}),
+            ...asCaller(caller),
             where: plan.where,
             // Deterministic paging: without an explicit sort a document saved
             // mid-scan can shift between pages and be skipped or scanned twice.
             sort: 'id',
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
           })) as any
+          if (plan.publishedOnly && pageResult.docs?.length) {
+            pageResult.docs = await latestVersions(payload, collectionSlug, pageResult.docs, caller)
+          }
         } catch (pageErr) {
+          recordFailedCollection(collectionSlug)
           payload.logger.error(
             `[spellcheck/bulk] Stopping collection "${collectionSlug}" at page ${page}: ${pageErr instanceof Error ? pageErr.message : pageErr}`,
           )
@@ -223,6 +278,7 @@ async function runBulkScan(
         page++
 
         for (const doc of pageDocs) {
+          if (signal.aborted) return
           if (processed >= maxDocs) {
             done = true
             break
@@ -233,11 +289,9 @@ async function runBulkScan(
           const docTitle = docAny.title || docAny.slug || String(doc.id)
 
           // Update progress
-          if (currentJob) {
-            currentJob.current = processed
-            currentJob.currentDoc = docTitle
-            currentJob.lastActivity = Date.now()
-          }
+          job.current = processed
+          job.currentDoc = docTitle
+          job.lastActivity = Date.now()
 
           // Wrap each doc in try/catch — one failure doesn't kill the scan
           try {
@@ -248,110 +302,103 @@ async function runBulkScan(
               continue
             }
 
-            const wordCount = countWords(text)
-
             // Check with LanguageTool. On failure, count the document as failed
             // and move on: writing a 0-issue / score-100 result would overwrite a
             // previous result that held real mistakes.
-            const outcome = await runLanguageToolCheck(text, language, pluginConfig, payload.logger)
+            const outcome = await runLanguageToolCheck(text, language, pluginConfig, payload.logger, {
+              // A scan runs in the background: it waits for its turn.
+              maxWaitMs: Number.POSITIVE_INFINITY,
+              signal,
+              onRequest: () => {
+                job.lastActivity = Date.now()
+              },
+            })
+            if (signal.aborted) return
             if (!outcome.ok) {
-              failed++
-              if (currentJob) currentJob.failed = failed
+              recordFailure(outcome.reason)
               payload.logger.warn(
                 `[spellcheck/bulk] Check failed for "${docTitle}": ${outcome.reason} — result left untouched`,
               )
-              await sleep(rateLimitDelay)
+              await sleep(rateLimitDelay, signal)
               continue
             }
-            let issues = await filterFalsePositives(outcome.issues, pluginConfig, payload)
-
-            // Load existing result to get ignoredIssues
-            const existingDoc = await findSpellcheckResult(payload, String(doc.id), collectionSlug)
-            const ignoredIssues: IgnoredIssue[] = Array.isArray(existingDoc?.ignoredIssues) ? existingDoc.ignoredIssues : []
-
-            // Filter out user-ignored issues (persistent across rescans)
-            issues = filterIgnoredIssues(issues, ignoredIssues)
-
-            const score = calculateScore(wordCount, issues.length)
-            totalIssues += issues.length
-
-            // Run readability analysis
-            const readability = analyzeReadability(text, (language === 'en' ? 'en' : 'fr') as 'fr' | 'en')
-
-            // Run consistency check
-            const consistency = checkConsistency(text)
-
-            const result: SpellCheckResult = {
+            const checked = await buildCheckResult(payload, pluginConfig, {
               docId: String(doc.id),
               collection: collectionSlug,
-              score,
-              issueCount: issues.length,
-              wordCount,
-              issues,
-              readability,
-              consistency,
-              lastChecked: new Date().toISOString(),
-            }
-            scoreSum += result.score
-          scoredDocs++
+              text,
+              language,
+              issues: outcome.issues,
+              keepAiRemarks: Boolean(pluginConfig.enableAiFallback && pluginConfig.anthropicApiKey),
+            })
+            totalIssues += checked.result.issueCount
+            scoreSum += checked.result.score
+            scoredDocs++
 
             // Store/update result in collection (preserve ignoredIssues)
+            if (signal.aborted) return
             try {
-              await upsertSpellcheckResult(payload, String(doc.id), collectionSlug, {
-                title: docAny.title || '',
-                slug: docAny.slug || '',
-                score,
-                issueCount: issues.length,
-                wordCount,
-                issues: issues as unknown as Record<string, unknown>[],
-                ignoredIssues: ignoredIssues as unknown as Record<string, unknown>[],
-                readability: readability as unknown as Record<string, unknown>,
-                consistency: consistency as unknown as Record<string, unknown>[],
-                lastChecked: new Date().toISOString(),
-              })
+              await saveCheckResult(payload, docAny, checked, mark)
             } catch (err) {
+              recordFailure(err instanceof Error ? err.message : String(err))
               payload.logger.error(`[spellcheck/bulk] Failed to store result for ${docTitle}: ${err instanceof Error ? err.message : err}`)
             }
           } catch (docErr) {
+            if (signal.aborted) return
+            recordFailure(docErr instanceof Error ? docErr.message : String(docErr))
             payload.logger.error(`[spellcheck/bulk] Error processing "${docTitle}": ${docErr instanceof Error ? docErr.message : docErr}`)
             // Continue to next doc instead of crashing the entire scan
           }
 
           // Update running totals
-          if (currentJob) {
-            currentJob.totalIssues = totalIssues
-            currentJob.totalDocuments = processed
-            currentJob.lastActivity = Date.now()
-          }
+          job.totalIssues = totalIssues
+          job.totalDocuments = processed
+          job.lastActivity = Date.now()
 
           // Rate limit delay
-          await sleep(rateLimitDelay)
+          await sleep(rateLimitDelay, signal)
         }
       }
     }
 
+    // A full scan also drops the results of documents that are gone.
+    if (!idsFilter) {
+      for (const collectionSlug of plans.keys()) {
+        if (signal.aborted) return
+        try {
+          const purged = await purgeOrphanResults(payload, collectionSlug)
+          if (purged > 0) {
+            payload.logger.info(`[spellcheck/bulk] Removed ${purged} result(s) of deleted "${collectionSlug}" documents`)
+          }
+        } catch (purgeErr) {
+          payload.logger.warn(
+            `[spellcheck/bulk] Could not purge the results of "${collectionSlug}": ${purgeErr instanceof Error ? purgeErr.message : purgeErr}`,
+          )
+        }
+      }
+    }
+
+    if (signal.aborted) return
+
     // Mark completed
-    const averageScore = scoredDocs > 0 ? Math.round(scoreSum / scoredDocs) : 100
+    const averageScore =
+      scoredDocs > 0 ? Math.round(scoreSum / scoredDocs) : job.failed > 0 ? null : 100
 
-    if (currentJob) {
-      currentJob.status = 'completed'
-      currentJob.completedAt = new Date().toISOString()
-      currentJob.averageScore = averageScore
-      currentJob.totalDocuments = processed
-      currentJob.totalIssues = totalIssues
-      currentJob.failed = failed
-      currentJob.lastActivity = Date.now()
-    }
+    job.status = 'completed'
+    job.completedAt = new Date().toISOString()
+    job.averageScore = averageScore
+    job.totalDocuments = processed
+    job.totalIssues = totalIssues
+    job.lastActivity = Date.now()
 
-    payload.logger.info(`[spellcheck/bulk] Scan completed: ${processed} docs (${skipped} skipped, ${failed} failed), ${totalIssues} issues, avg score ${averageScore}`)
+    payload.logger.info(`[spellcheck/bulk] Scan completed: ${processed} docs (${skipped} skipped, ${job.failed} failed), ${totalIssues} issues, avg score ${averageScore}`)
   } catch (error) {
+    // The pause between two documents rejects when the scan is superseded.
+    if (signal.aborted) return
     payload.logger.error(`[spellcheck/bulk] Scan error: ${error instanceof Error ? error.message : error}`)
-    if (currentJob) {
-      currentJob.status = 'error'
-      currentJob.error = (error as Error).message
-      currentJob.completedAt = new Date().toISOString()
-      currentJob.lastActivity = Date.now()
-    }
+    job.status = 'error'
+    job.error = (error as Error).message
+    job.completedAt = new Date().toISOString()
+    job.lastActivity = Date.now()
   }
 }
 
@@ -383,24 +430,9 @@ export function createBulkHandler(
         force?: boolean
       }
 
-      // If a scan is already running, reject (unless force=true)
-      if (currentJob?.status === 'running') {
-        if (force) {
-          req.payload.logger.warn('[spellcheck/bulk] Force-resetting stuck scan')
-          currentJob.status = 'error'
-          currentJob.error = 'Force reset by user'
-          currentJob.completedAt = new Date().toISOString()
-        } else {
-          return Response.json({
-            ...currentJob,
-            error: 'Scan already in progress',
-          }, { status: 409 })
-        }
-      }
-
       // Collection allowlist. /bulk was the only endpoint the 0.13.0 hardening
       // missed: `collection` and every `ids[].collection` went straight into
-      // payload.find({ overrideAccess: true }), so any allowed caller could scan
+      // payload.find(), so any allowed caller could scan
       // an arbitrary collection and ship its text to api.languagetool.org.
       if (targetCollection !== undefined && !targetCollections.includes(targetCollection)) {
         return Response.json({ error: 'Collection not allowed' }, { status: 403 })
@@ -414,6 +446,20 @@ export function createBulkHandler(
         )
         if (hasForbidden) {
           return Response.json({ error: 'Collection not allowed' }, { status: 403 })
+        }
+      }
+
+      // If a scan is already running, reject (unless force=true). Done after the
+      // allowlist, so that a refused request does not stop the running scan.
+      if (currentJob?.status === 'running') {
+        if (force) {
+          req.payload.logger.warn('[spellcheck/bulk] Force-resetting stuck scan')
+          endRunningJob('Force reset by user')
+        } else {
+          return Response.json({
+            ...currentJob,
+            error: 'Scan already in progress',
+          }, { status: 409 })
         }
       }
 
@@ -436,6 +482,8 @@ export function createBulkHandler(
         totalIssues: 0,
         totalDocuments: 0,
         failed: 0,
+        lastFailure: null,
+        failedCollections: [],
         averageScore: 0,
         startedAt: new Date().toISOString(),
         completedAt: null,
@@ -444,7 +492,8 @@ export function createBulkHandler(
       }
 
       // Fire-and-forget — scan runs in background
-      runBulkScan(req.payload, collectionsToScan, idsFilter, pluginConfig)
+      currentScan = new AbortController()
+      runBulkScan(req.payload, collectionsToScan, idsFilter, pluginConfig, currentJob, currentScan.signal, req)
 
       return Response.json({
         message: 'Scan started',

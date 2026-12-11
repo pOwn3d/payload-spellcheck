@@ -2,19 +2,19 @@
  * Validate endpoint — check a single document for spelling/grammar issues.
  * POST /api/spellcheck/validate
  * Body: { id, collection } or { text, language }
+ * Only the check of a stored document is saved: raw text never is.
  */
 
 import type { PayloadHandler } from 'payload'
-import type { SpellCheckPluginConfig, SpellCheckIssue, SpellCheckResult } from '../types.js'
-import { extractAllTextFromDoc, countWords } from '../engine/lexicalParser.js'
+import type { SpellCheckPluginConfig, SpellCheckIssue } from '../types.js'
+import { extractAllTextFromDoc } from '../engine/lexicalParser.js'
 import { runLanguageToolCheck } from '../engine/languagetool.js'
 import { runClaudeCheck } from '../engine/claude.js'
-import { filterFalsePositives, calculateScore } from '../engine/filters.js'
-import { analyzeReadability, type ReadabilityResult } from '../engine/readability.js'
-import { checkConsistency, type ConsistencyIssue } from '../engine/consistency.js'
-import { upsertSpellcheckResult, findSpellcheckResult } from '../utils/upsertResult.js'
-import { filterIgnoredIssues, type IgnoredIssue } from '../utils/filterIgnored.js'
+import { deletionMark } from '../utils/upsertResult.js'
+import { buildCheckResult, saveCheckResult } from '../utils/storeResult.js'
 import { createAccessGuard } from './access.js'
+import { asCaller } from './callerAccess.js'
+import { refuseOtherLocale } from '../utils/locale.js'
 
 /** Maximum text length accepted for validation (characters) */
 const MAX_TEXT_LENGTH = 50_000
@@ -48,12 +48,14 @@ export function createValidateHandler(
         return Response.json({ error: 'Collection not allowed' }, { status: 403 })
       }
 
-      const language = bodyLanguage || pluginConfig.language || 'fr'
+      const language =
+        (typeof bodyLanguage === 'string' && bodyLanguage) || pluginConfig.language || 'fr'
       const contentField = pluginConfig.contentField || 'content'
       let textToCheck: string
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       let fetchedDoc: any = null
+      const mark = deletionMark()
 
       if (rawText) {
         // Input validation: reject overly long raw text
@@ -66,6 +68,9 @@ export function createValidateHandler(
         // Direct text check (no doc lookup)
         textToCheck = rawText
       } else if (id && collection) {
+        const refused = refuseOtherLocale(req)
+        if (refused) return refused
+
         // Input validation
         if (typeof collection !== 'string' || !collection.trim()) {
           return Response.json({ error: 'collection must be a non-empty string' }, { status: 400 })
@@ -81,7 +86,9 @@ export function createValidateHandler(
           limit: 1,
           depth: 0,
           draft: true,
-          overrideAccess: true,
+          ...asCaller(req),
+          // A document the caller may not read is answered like a missing one.
+          disableErrors: true,
         })
         if (!findResult.docs.length) {
           return Response.json({ error: 'Document not found' }, { status: 404 })
@@ -104,8 +111,6 @@ export function createValidateHandler(
         )
       }
 
-      const wordCount = countWords(textToCheck)
-
       // Check with LanguageTool.
       // A failed call must NOT be reported as "0 issue / score 100" and stored
       // over a previous result that held real mistakes — fail loudly instead.
@@ -124,15 +129,18 @@ export function createValidateHandler(
       // Optional Claude fallback for semantic issues.
       // Non-fatal: Claude only enriches the LanguageTool result, so a failure
       // degrades the answer instead of invalidating it.
-      if (pluginConfig.enableAiFallback && pluginConfig.anthropicApiKey) {
+      const aiEnabled = Boolean(pluginConfig.enableAiFallback && pluginConfig.anthropicApiKey)
+      let aiAnswered = false
+      if (aiEnabled) {
         const claudeOutcome = await runClaudeCheck(
           textToCheck,
           language,
-          pluginConfig.anthropicApiKey,
+          pluginConfig.anthropicApiKey!,
           pluginConfig,
           req.payload.logger,
         )
         if (claudeOutcome.ok) {
+          aiAnswered = true
           issues = [...issues, ...claudeOutcome.issues]
         } else {
           req.payload.logger.warn(
@@ -141,65 +149,26 @@ export function createValidateHandler(
         }
       }
 
-      // Filter false positives (async — loads dynamic dictionary from DB)
-      issues = await filterFalsePositives(issues, pluginConfig, req.payload)
+      const checked = await buildCheckResult(req.payload, pluginConfig, {
+        // The document's own id: "01" finds document 1 and must not make a second row.
+        docId: fetchedDoc ? String(fetchedDoc.id) : id ? String(id) : '',
+        collection: collection || '',
+        text: textToCheck,
+        language,
+        issues,
+        keepAiRemarks: Boolean(fetchedDoc) && aiEnabled && !aiAnswered,
+      })
 
-      // Load existing result to get ignoredIssues (persistent ignore)
-      let ignoredIssues: IgnoredIssue[] = []
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let existingDoc: any = null
-      if (id && collection) {
-        existingDoc = await findSpellcheckResult(req.payload, String(id), collection)
-        if (existingDoc) {
-          ignoredIssues = Array.isArray(existingDoc.ignoredIssues) ? existingDoc.ignoredIssues : []
-        }
-      }
-
-      // Filter out user-ignored issues
-      issues = filterIgnoredIssues(issues, ignoredIssues)
-
-      const score = calculateScore(wordCount, issues.length)
-
-      // Run readability analysis
-      const readability = analyzeReadability(textToCheck, (language === 'en' ? 'en' : 'fr') as 'fr' | 'en')
-
-      // Run consistency check
-      const consistency = checkConsistency(textToCheck)
-
-      // Store result if we have a doc ID
-      if (id && collection) {
+      // Store only what was read from the document itself
+      if (fetchedDoc) {
         try {
-          const title = fetchedDoc?.title as string || ''
-          const slug = fetchedDoc?.slug as string || ''
-
-          await upsertSpellcheckResult(req.payload, String(id), collection, {
-            title,
-            slug,
-            score,
-            issueCount: issues.length,
-            wordCount,
-            issues: issues as unknown as Record<string, unknown>[],
-            ignoredIssues: ignoredIssues as unknown as Record<string, unknown>[],
-            readability: readability as unknown as Record<string, unknown>,
-            consistency: consistency as unknown as Record<string, unknown>[],
-            lastChecked: new Date().toISOString(),
-          })
+          await saveCheckResult(req.payload, fetchedDoc, checked, mark)
         } catch (err) {
           req.payload.logger.error(`[spellcheck] Failed to store result: ${err instanceof Error ? err.message : err}`)
         }
       }
 
-      const result: SpellCheckResult = {
-        docId: id ? String(id) : '',
-        collection: collection || '',
-        score,
-        issueCount: issues.length,
-        wordCount,
-        issues,
-        readability,
-        consistency,
-        lastChecked: new Date().toISOString(),
-      }
+      const { result } = checked
 
       return Response.json(result)
     } catch (error) {

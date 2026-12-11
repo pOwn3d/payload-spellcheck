@@ -6,6 +6,7 @@
  * - Dashboard view at /admin/spellcheck
  * - API endpoints for validate, fix, bulk scan
  * - afterChange hook for automatic checks on save
+ * - afterDelete hook removing the result of a deleted document
  * - SpellCheckResults collection for storing results
  *
  * Usage:
@@ -30,6 +31,7 @@ import { createDictionaryListHandler, createDictionaryAddHandler, createDictiona
 import { createRateLimiter, getClientIp, rateLimitResponse } from './endpoints/rateLimit.js'
 import { createAccessGuard } from './endpoints/access.js'
 import { createAfterChangeCheckHook } from './hooks/afterChangeCheck.js'
+import { createAfterDeleteHook } from './hooks/afterDeleteCleanup.js'
 
 /**
  * Probe the dictionary collection at boot and report the
@@ -41,7 +43,7 @@ import { createAfterChangeCheckHook } from './hooks/afterChangeCheck.js'
  * same:
  *
  *  - Executing the statement needs a raw client with a SYNCHRONOUS `exec()`.
- *    `@payloadcms/db-sqlite` (the supported peer floor is ^3.79.1) builds its
+ *    `@payloadcms/db-sqlite` (the supported peer floor is ^3.90.0) builds its
  *    client with `createClient` from `@libsql/client`, whose surface is
  *    `execute()` / `executeMultiple()`. `db.pool` does not exist there, and
  *    `db.drizzle.session.client` is that same libsql client. So on every
@@ -105,12 +107,18 @@ export const spellcheckPlugin =
     const pkgName = pluginConfig.packageName || '@consilioweb/payload-spellcheck'
     const accessGuard = createAccessGuard(pluginConfig)
 
-    // 1. Add afterChange hook + sidebar field to target collections
+    // 1. Add hooks + sidebar field to target collections
     if (config.collections) {
       config.collections = config.collections.map((collection) => {
         if (!targetCollections.includes(collection.slug)) return collection
 
         const updated = { ...collection }
+
+        // Results go with their document, whether or not saves are checked
+        updated.hooks = {
+          ...updated.hooks,
+          afterDelete: [...(updated.hooks?.afterDelete || []), createAfterDeleteHook()],
+        }
 
         // Add afterChange hook for auto-check on save
         if (checkOnSave) {
@@ -172,10 +180,13 @@ export const spellcheckPlugin =
     }
 
     // 2. Add SpellCheckResults + SpellCheckDictionary collections
+    // Plugins run before Payload fills in `admin.user`: pick it as Payload will.
+    const adminCollection =
+      incomingConfig.admin?.user ?? incomingConfig.collections?.find((c) => c.auth)?.slug ?? 'users'
     config.collections = [
       ...(config.collections || []),
       createSpellCheckResultsCollection(pluginConfig),
-      createSpellCheckDictionaryCollection(pluginConfig),
+      createSpellCheckDictionaryCollection(pluginConfig, adminCollection),
     ]
 
     // 3. Add API endpoints (with per-endpoint rate limiting)
@@ -323,7 +334,7 @@ export const spellcheckPlugin =
     //    schema (push:true missing columns).
     //
     // With no `languageToolUrl`, every save of a scanned document — drafts and
-    // never-published edits included — POSTs up to 18 000 characters of the
+    // never-published edits included — POSTs the extracted text of the
     // document to https://api.languagetool.org, a third party the host has not
     // contracted with and cannot list in its processing register. That is a
     // deliberate default (the plugin works out of the box), but it must not be

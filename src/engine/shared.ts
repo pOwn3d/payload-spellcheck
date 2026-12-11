@@ -1,7 +1,6 @@
 /**
- * Shared types and constants for Lexical text extraction.
- * Used by both lexicalParser.ts (scan) and fix.ts (correction)
- * to ensure identical traversal behavior.
+ * Shared types and constants for Lexical text extraction, used by
+ * lexicalParser.ts (scan) and fixCore.ts (correction).
  */
 
 export interface LexicalNode {

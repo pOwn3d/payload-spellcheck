@@ -1,6 +1,6 @@
 {
   "name": "@consilioweb/payload-spellcheck",
-  "version": "0.18.1",
+  "version": "0.19.0",
   "packageManager": "pnpm@11.25.0",
   "description": "Payload CMS spellcheck plugin — LanguageTool + Claude AI fallback, dashboard, sidebar field, auto-check on save",
   "type": "module",
@@ -19,24 +19,12 @@
       }
     },
     "./client": {
-      "import": {
-        "types": "./dist/client.d.ts",
-        "default": "./dist/client.js"
-      },
-      "require": {
-        "types": "./dist/client.d.cts",
-        "default": "./dist/client.cjs"
-      }
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
     },
     "./views": {
-      "import": {
-        "types": "./dist/views.d.ts",
-        "default": "./dist/views.js"
-      },
-      "require": {
-        "types": "./dist/views.d.cts",
-        "default": "./dist/views.cjs"
-      }
+      "types": "./dist/views.d.ts",
+      "default": "./dist/views.js"
     }
   },
   "bin": {
@@ -90,10 +78,11 @@
   "author": "ConsilioWEB <contact@consilioweb.fr> (https://consilioweb.fr)",
   "license": "MIT",
   "peerDependencies": {
-    "@payloadcms/next": "^3.79.1",
-    "@payloadcms/ui": "^3.79.1",
-    "payload": "^3.79.1",
-    "react": "^18.0.0 || ^19.0.0"
+    "@payloadcms/next": "^3.90.0",
+    "@payloadcms/ui": "^3.90.0",
+    "next": ">=15.2.9 <15.3.0 || >=15.3.9 <15.4.0 || >=15.4.11 <15.5.0 || >=16.4.1 <17.0.0",
+    "payload": "^3.90.0",
+    "react": "^19.0.1 || ^19.1.2 || ^19.2.1"
   },
   "peerDependenciesMeta": {
     "@payloadcms/ui": {
@@ -104,15 +93,22 @@
     },
     "react": {
       "optional": true
+    },
+    "next": {
+      "optional": true
     }
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20.9.0"
   },
   "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^19.2.18",
+    "happy-dom": "^21.0.4",
+    "react-dom": "19.3.1",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.11"
   }
 }

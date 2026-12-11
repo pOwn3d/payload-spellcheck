@@ -4,7 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
 
 jobs:
   publish:
@@ -37,9 +36,6 @@ jobs:
 
       - name: Build
         run: pnpm build
-
-      - name: Verify published artifacts
-        run: pnpm run --if-present verify:dist
 
       - name: Publish to npm (with provenance)
         run: pnpm publish --provenance --access public --no-git-checks

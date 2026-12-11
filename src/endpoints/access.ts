@@ -6,8 +6,9 @@
  * authenticated account — including a front-office user with no admin access —
  * could read `/api/spellcheck-results` (titles, slugs and excerpts of unpublished
  * drafts), write arbitrary `issues` into it, and wait for an admin to click
- * "fix everything" to have that text applied to a published page with
- * `overrideAccess: true`.
+ * "fix everything" to have that text applied to a published page. (What an
+ * allowed account may do with the site's content is now decided by the
+ * collections themselves, see callerAccess.ts.)
  *
  * `!!req.user` was only half of the fix. A host with a second auth collection
  * (customers, members, partners — the norm on a multi-tenant or e-commerce
@@ -89,7 +90,8 @@ export function createAccessGuard(pluginConfig?: SpellCheckPluginConfig): Access
       // that passes `access: (req) => Boolean(req.user)` must not thereby open
       // the plugin to every front-office account.
       if (!isAdminCollectionUser(req)) return false
-      return accessFn(req as AccessSubject)
+      // Exactly `true`: a promise from an async function is truthy.
+      return accessFn(req as AccessSubject) === true
     },
     forbidden() {
       return Response.json(

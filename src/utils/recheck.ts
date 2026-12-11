@@ -7,11 +7,10 @@
 
 import type { Payload } from 'payload'
 import type { SpellCheckPluginConfig } from '../types.js'
-import { extractAllTextFromDoc, countWords } from '../engine/lexicalParser.js'
-import { runLanguageToolCheck } from '../engine/languagetool.js'
-import { filterFalsePositives, calculateScore } from '../engine/filters.js'
-import { upsertSpellcheckResult, findSpellcheckResult } from './upsertResult.js'
-import { filterIgnoredIssues, type IgnoredIssue } from './filterIgnored.js'
+import { extractAllTextFromDoc } from '../engine/lexicalParser.js'
+import { runLanguageToolCheck, type LanguageToolCheckOptions } from '../engine/languagetool.js'
+import { deletionMark } from './upsertResult.js'
+import { buildCheckResult, saveCheckResult } from './storeResult.js'
 
 export type RecheckOutcome =
   | { ok: true; score: number; issueCount: number; skipped?: 'empty' }
@@ -29,39 +28,27 @@ export async function recheckDocument(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   doc: any,
   pluginConfig: SpellCheckPluginConfig,
+  options?: LanguageToolCheckOptions,
 ): Promise<RecheckOutcome> {
+  const mark = deletionMark()
   const contentField = pluginConfig.contentField || 'content'
   const language = pluginConfig.language || 'fr'
 
   const text = extractAllTextFromDoc(doc, contentField)
   if (!text.trim()) return { ok: true, score: 100, issueCount: 0, skipped: 'empty' }
 
-  const wordCount = countWords(text)
-
-  const outcome = await runLanguageToolCheck(text, language, pluginConfig, payload.logger)
+  const outcome = await runLanguageToolCheck(text, language, pluginConfig, payload.logger, options)
   if (!outcome.ok) return { ok: false, reason: outcome.reason }
 
-  let issues = await filterFalsePositives(outcome.issues, pluginConfig, payload)
-
-  const existingDoc = await findSpellcheckResult(payload, String(doc.id), collectionSlug)
-  const ignoredIssues: IgnoredIssue[] = Array.isArray(existingDoc?.ignoredIssues)
-    ? existingDoc.ignoredIssues
-    : []
-
-  issues = filterIgnoredIssues(issues, ignoredIssues)
-
-  const score = calculateScore(wordCount, issues.length)
-
-  await upsertSpellcheckResult(payload, String(doc.id), collectionSlug, {
-    title: doc.title || '',
-    slug: doc.slug || '',
-    score,
-    issueCount: issues.length,
-    wordCount,
-    issues: issues as unknown as Record<string, unknown>[],
-    ignoredIssues: ignoredIssues as unknown as Record<string, unknown>[],
-    lastChecked: new Date().toISOString(),
+  const checked = await buildCheckResult(payload, pluginConfig, {
+    docId: String(doc.id),
+    collection: collectionSlug,
+    text,
+    language,
+    issues: outcome.issues,
+    keepAiRemarks: Boolean(pluginConfig.enableAiFallback && pluginConfig.anthropicApiKey),
   })
+  await saveCheckResult(payload, doc, checked, mark)
 
-  return { ok: true, score, issueCount: issues.length }
+  return { ok: true, score: checked.result.score, issueCount: checked.result.issueCount }
 }

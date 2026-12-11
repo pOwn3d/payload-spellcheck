@@ -8,6 +8,8 @@
 
 import React, { useState, useEffect, useCallback, useRef, useId } from 'react'
 import { IssueCard } from './IssueCard.js'
+import { formatScanProgress, formatScanSummary, hasScanFailures } from './scanSummary.js'
+import { getTranslations } from '../i18n.js'
 import type { SpellCheckIssue, SpellCheckResult } from '../types.js'
 import type { ReadabilityResult } from '../engine/readability.js'
 
@@ -53,6 +55,10 @@ const styles = {
     fontSize: '14px',
     color: 'var(--theme-elevation-500)',
     marginTop: '4px',
+  } as React.CSSProperties,
+  attribution: {
+    color: 'inherit',
+    textDecoration: 'underline',
   } as React.CSSProperties,
   scanBtn: {
     padding: '10px 20px',
@@ -270,13 +276,17 @@ export const SpellCheckDashboard: React.FC = () => {
   const [showImport, setShowImport] = useState(false)
   const [importText, setImportText] = useState('')
 
+  /** Why the latest "Corriger" changed nothing, and on which row */
+  const [fixError, setFixError] = useState<{ row: string; message: string } | null>(null)
+  const fixingRef = useRef(false)
+
   // Ref for stable access to results in callbacks
   const resultsRef = useRef(results)
   resultsRef.current = results
 
   // Load stored results
-  const loadResults = useCallback(async () => {
-    setLoading(true)
+  const loadResults = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true)
     try {
       const res = await fetch('/api/spellcheck-results?limit=0&sort=-lastChecked')
       const data = await res.json()
@@ -409,13 +419,9 @@ export const SpellCheckDashboard: React.FC = () => {
           setScanCurrent(data.current || 0)
           setScanTotal(data.total || 0)
           setScanCurrentDoc(data.currentDoc || '')
-          setScanProgress(
-            `Analyse en cours... ${data.current}/${data.total} — ${data.currentDoc || ''}`,
-          )
+          setScanProgress(formatScanProgress(data))
         } else if (data.status === 'completed') {
-          setScanProgress(
-            `Terminé — ${data.totalDocuments} documents, ${data.totalIssues} problèmes, score moyen ${data.averageScore}`,
-          )
+          setScanProgress(formatScanSummary(data))
           setScanning(false)
           setScanCurrent(0)
           setScanTotal(0)
@@ -452,9 +458,10 @@ export const SpellCheckDashboard: React.FC = () => {
           setScanCurrent(data.current || 0)
           setScanTotal(data.total || 0)
           setScanCurrentDoc(data.currentDoc || '')
-          setScanProgress(
-            `Analyse en cours... ${data.current}/${data.total} — ${data.currentDoc || ''}`,
-          )
+          setScanProgress(formatScanProgress(data))
+        } else if (data.status === 'completed' && hasScanFailures(data)) {
+          // Failures stay visible to someone who comes back after the scan.
+          setScanProgress(formatScanSummary(data))
         }
       })
       .catch(() => { /* ignore */ })
@@ -563,24 +570,40 @@ export const SpellCheckDashboard: React.FC = () => {
   const handleFix = useCallback(async (
     docId: string,
     collection: string,
-    original: string,
+    issue: SpellCheckIssue,
     replacement: string,
-    offset?: number,
-    length?: number,
   ) => {
+    if (fixingRef.current) return
+    // The context lets the server refuse rather than correct another word.
+    const { original, offset, length, context, contextOffset } = issue
+    const refused = (reason: string) =>
+      setFixError({
+        row: `${collection}:${docId}`,
+        message: `${getTranslations('fr').fixNotApplied} (${reason})`,
+      })
+
+    setFixError(null)
+    fixingRef.current = true
     try {
       const res = await fetch('/api/spellcheck/fix', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: docId, collection, original, replacement, offset, length }),
+        body: JSON.stringify({ id: docId, collection, original, replacement, offset, length, context, contextOffset }),
       })
-      if (res.ok) {
-        removeIssueFromResults(docId, collection, { offset, original })
+      const outcome = await res.json().catch(() => null)
+      // A correction the server could not apply is answered 200, success: false.
+      if (!res.ok || !outcome?.success) {
+        refused(outcome?.error ?? `HTTP ${res.status}`)
+        return
       }
-    } catch {
-      // ignore
+      // No PATCH: /fix already re-aligned the stored issues on the corrected text.
+      await loadResults({ silent: true })
+    } catch (err) {
+      refused((err as Error).message)
+    } finally {
+      fixingRef.current = false
     }
-  }, [removeIssueFromResults])
+  }, [loadResults])
 
   // Ignore issue — remove from UI + persist in DB + add to ignoredIssues
   const handleIgnore = useCallback((
@@ -925,7 +948,11 @@ export const SpellCheckDashboard: React.FC = () => {
         <div>
           <h1 style={styles.title}>Correcteur orthographique</h1>
           <p style={styles.description}>
-            Analyse orthographique et grammaticale du contenu via LanguageTool
+            Analyse orthographique et grammaticale du contenu via{' '}
+            {/* Link asked for by the terms of the public API: visible, no nofollow. */}
+            <a href="https://languagetool.org" target="_blank" rel="noopener" style={styles.attribution}>
+              LanguageTool
+            </a>
           </p>
         </div>
         {activeTab === 'results' && (
@@ -1256,12 +1283,17 @@ export const SpellCheckDashboard: React.FC = () => {
                       {expandedId === rowKey && r.issues && r.issues.length > 0 && (
                         <tr>
                           <td colSpan={8} style={styles.expandedRow}>
+                            {fixError?.row === rowKey && (
+                              <div role="alert" style={{ color: 'var(--theme-error-500)', fontSize: '12px', marginBottom: '8px' }}>
+                                {fixError.message}
+                              </div>
+                            )}
                             {(r.issues as SpellCheckIssue[]).map((issue, i) => (
                               <IssueCard
                                 key={`${issue.ruleId}-${issue.offset}-${i}`}
                                 issue={issue}
-                                onFix={(original, replacement, offset, length) =>
-                                  handleFix(r.docId, r.collection, original, replacement, offset, length)
+                                onFix={(_original, replacement) =>
+                                  handleFix(r.docId, r.collection, issue, replacement)
                                 }
                                 onIgnore={() => handleIgnore(r.docId, r.collection, issue.ruleId, issue.offset, issue.original)}
                                 onAddToDict={handleAddToDict}

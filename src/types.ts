@@ -75,6 +75,8 @@ export interface SpellCheckPluginConfig {
   enableAiFallback?: boolean
   /** Anthropic API key for Claude fallback */
   anthropicApiKey?: string
+  /** Claude model ID used by the semantic pass (default: 'claude-haiku-4-5-20251001') */
+  claudeModel?: string
 
   /** LanguageTool rule IDs to skip — ADDED to the default skip list */
   skipRules?: string[]
@@ -164,7 +166,7 @@ export interface SpellCheckPluginConfig {
     languageTool?: number
     /** Claude API request timeout in ms (default: 60000) */
     claude?: number
-    /** Max text length sent to LanguageTool in characters (default: 18000) */
+    /** Max characters per LanguageTool request; a longer text is split (default: 18000) */
     maxTextLengthLanguageTool?: number
     /** Max text length sent to Claude in characters (default: 8000) */
     maxTextLengthClaude?: number

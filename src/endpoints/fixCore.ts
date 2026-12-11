@@ -3,85 +3,40 @@
  * Applies a spelling correction to a document at a given offset.
  */
 
-import type { Payload } from 'payload'
+import type { Payload, PayloadRequest } from 'payload'
 import type { SpellCheckPluginConfig } from '../types.js'
-import { extractAllTextFromDocWithSources, type TextSegment } from '../engine/lexicalParser.js'
-import { type LexicalNode, SKIP_TYPES, PLAIN_TEXT_KEYS } from '../engine/shared.js'
+import {
+  collectLexicalPieces,
+  extractAllTextFromDocWithSources,
+  type TextSegment,
+} from '../engine/lexicalParser.js'
+import type { LexicalNode } from '../engine/shared.js'
+import { cutsNoWord, findMovedMatch, quoteAround } from '../engine/wordMatch.js'
+import { asCaller } from './callerAccess.js'
 
 // ─── Offset-based Lexical tree fix ──────────────────────────────────────
 
 function fixInLexicalTree(
-  node: LexicalNode | LexicalNode[] | null | undefined,
+  data: LexicalNode,
   targetOffset: number,
   targetLength: number,
   replacement: string,
-  currentPos: number,
-  depth = 0,
-  maxDepth = 50,
-): { fixed: boolean; chars: number } {
-  if (!node || depth > maxDepth) return { fixed: false, chars: 0 }
-
-  if (Array.isArray(node)) {
-    let chars = 0
-    for (const item of node) {
-      const r = fixInLexicalTree(item, targetOffset, targetLength, replacement, currentPos + chars, depth + 1, maxDepth)
-      chars += r.chars
-      if (r.fixed) return { fixed: true, chars }
+): boolean {
+  let pos = 0
+  for (const piece of collectLexicalPieces(data)) {
+    if (targetOffset < pos + piece.text.length) {
+      const at = targetOffset - pos
+      // Refuse a separator, and a span that reaches past its piece: slice()
+      // would silently clamp, replacing less than intended and leaving the tail
+      // of the match behind in the next node (duplicated word). Better to fail
+      // than to corrupt — the caller reports success: false.
+      if (!piece.write || at + targetLength > piece.text.length) return false
+      piece.write(piece.text.slice(0, at) + replacement + piece.text.slice(at + targetLength))
+      return true
     }
-    return { fixed: false, chars }
+    pos += piece.text.length
   }
-
-  if (typeof node !== 'object') return { fixed: false, chars: 0 }
-
-  if (node.type && SKIP_TYPES.has(node.type)) return { fixed: false, chars: 0 }
-
-  if (node.type === 'text' && typeof node.text === 'string') {
-    const nodeStart = currentPos
-    const nodeEnd = currentPos + node.text.length
-
-    if (targetOffset >= nodeStart && targetOffset < nodeEnd) {
-      const posInNode = targetOffset - nodeStart
-      // Refuse spans that reach past this text node: slice() would silently
-      // clamp, replacing less than intended and leaving the tail of the match
-      // behind in the next node (duplicated word). Better to fail than to
-      // corrupt — the caller reports success: false.
-      if (posInNode + targetLength > node.text.length) {
-        return { fixed: false, chars: node.text.length }
-      }
-      node.text = node.text.slice(0, posInNode) + replacement + node.text.slice(posInNode + targetLength)
-      return { fixed: true, chars: node.text.length }
-    }
-
-    return { fixed: false, chars: node.text.length }
-  }
-
-  if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'listitem') {
-    let chars = 0
-    for (const child of node.children || []) {
-      const r = fixInLexicalTree(child, targetOffset, targetLength, replacement, currentPos + chars, depth + 1, maxDepth)
-      chars += r.chars
-      if (r.fixed) return { fixed: true, chars: chars + 1 }
-    }
-    chars += 1
-    return { fixed: false, chars }
-  }
-
-  let chars = 0
-  if (Array.isArray(node.children)) {
-    for (const child of node.children) {
-      const r = fixInLexicalTree(child, targetOffset, targetLength, replacement, currentPos + chars, depth + 1, maxDepth)
-      chars += r.chars
-      if (r.fixed) return { fixed: true, chars }
-    }
-  }
-
-  if (node.root) {
-    const r = fixInLexicalTree(node.root, targetOffset, targetLength, replacement, currentPos + chars, depth + 1, maxDepth)
-    chars += r.chars
-    if (r.fixed) return { fixed: true, chars }
-  }
-
-  return { fixed: false, chars }
+  return false
 }
 
 // ─── Offset-based fix using unified extraction ──────────────────────────
@@ -131,8 +86,7 @@ function applyFixToSegment(
       return { fixed: true, modifiedField: 'title' }
     }
     case 'lexical': {
-      const r = fixInLexicalTree(source.data, localOffset, targetLength, replacement, 0)
-      return r.fixed
+      return fixInLexicalTree(source.data, localOffset, targetLength, replacement)
         ? { fixed: true, modifiedField: source.topField }
         : { fixed: false, modifiedField: null }
     }
@@ -144,149 +98,6 @@ function applyFixToSegment(
   }
 }
 
-// ─── Legacy fallback ────────────────────────────────────────────────────
-
-function legacyApplyToLexical(
-  node: LexicalNode | LexicalNode[] | null | undefined,
-  original: string,
-  replacement: string,
-  state: { done: boolean },
-): boolean {
-  if (!node || state.done) return false
-
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      if (state.done) break
-      if (legacyApplyToLexical(item, original, replacement, state)) return true
-    }
-    return false
-  }
-
-  if (typeof node !== 'object') return false
-
-  if (node.type === 'text' && typeof node.text === 'string') {
-    if (!state.done && node.text.includes(original)) {
-      node.text = node.text.replace(original, replacement)
-      state.done = true
-      return true
-    }
-  }
-
-  if (Array.isArray(node.children)) {
-    for (const child of node.children) {
-      if (state.done) break
-      if (legacyApplyToLexical(child, original, replacement, state)) return true
-    }
-  }
-
-  if (node.root && !state.done) {
-    if (legacyApplyToLexical(node.root, original, replacement, state)) return true
-  }
-
-  return false
-}
-
-function legacyApplyInObject(
-  obj: unknown,
-  original: string,
-  replacement: string,
-  state: { done: boolean },
-  depth = 0,
-): boolean {
-  if (!obj || typeof obj !== 'object' || state.done || depth > 10) return false
-
-  if (Array.isArray(obj)) {
-    for (const item of obj) {
-      if (state.done) break
-      if (legacyApplyInObject(item, original, replacement, state, depth + 1)) return true
-    }
-    return false
-  }
-
-  const record = obj as Record<string, unknown>
-
-  for (const [key, value] of Object.entries(record)) {
-    if (state.done) break
-
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      const v = value as Record<string, unknown>
-      if (v.root && typeof v.root === 'object') {
-        if (legacyApplyToLexical(value as LexicalNode, original, replacement, state)) return true
-        continue
-      }
-    }
-
-    if (typeof value === 'string' && value.includes(original)) {
-      if (PLAIN_TEXT_KEYS.has(key)) {
-        record[key] = value.replace(original, replacement)
-        state.done = true
-        return true
-      }
-    }
-
-    if (typeof value === 'object' && value !== null) {
-      if (legacyApplyInObject(value, original, replacement, state, depth + 1)) return true
-    }
-  }
-
-  return false
-}
-
-function legacyFixSubstring(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  docClone: any,
-  original: string,
-  replacement: string,
-  contentField: string,
-): { fixed: boolean; modifiedField: string | null } {
-  if (typeof docClone.title === 'string' && docClone.title.includes(original)) {
-    docClone.title = docClone.title.replace(original, replacement)
-    return { fixed: true, modifiedField: 'title' }
-  }
-
-  if (docClone.hero?.richText) {
-    const state = { done: false }
-    const fixed = legacyApplyToLexical(docClone.hero.richText, original, replacement, state)
-    if (fixed) return { fixed: true, modifiedField: 'hero' }
-  }
-
-  if (docClone[contentField]) {
-    const state = { done: false }
-    const fixed = legacyApplyToLexical(docClone[contentField], original, replacement, state)
-    if (fixed) return { fixed: true, modifiedField: contentField }
-  }
-
-  if (Array.isArray(docClone.layout)) {
-    for (const block of docClone.layout) {
-      const state = { done: false }
-      const fixed = legacyApplyInObject(block, original, replacement, state)
-      if (fixed) return { fixed: true, modifiedField: 'layout' }
-    }
-  }
-
-  return { fixed: false, modifiedField: null }
-}
-
-// ─── Search-based offset correction ─────────────────────────────────────
-
-function findClosestMatch(text: string, needle: string, expectedOffset: number): number {
-  if (!needle) return -1
-
-  const occurrences: number[] = []
-  let idx = text.indexOf(needle)
-  while (idx !== -1) {
-    occurrences.push(idx)
-    idx = text.indexOf(needle, idx + 1)
-  }
-
-  if (occurrences.length === 0) return -1
-  if (occurrences.length === 1) return occurrences[0]
-
-  return occurrences.reduce((closest, curr) =>
-    Math.abs(curr - expectedOffset) < Math.abs(closest - expectedOffset) ? curr : closest,
-  )
-}
-
 // ─── Public API ─────────────────────────────────────────────────────────
 
 export interface FixParams {
@@ -296,11 +107,12 @@ export interface FixParams {
   replacement: string
   offset?: number
   length?: number
-  field?: string
+  /** Excerpt stored with the alert, and where `original` sits in it */
+  context?: string
+  contextOffset?: number
   /**
-   * Refuse every heuristic fallback (closest-match search, substring replace)
-   * and only apply the fix when `fullText.slice(offset, offset + length)`
-   * really equals `original`. Used by /fix-all, where a stale offset must not
+   * Never look for the phrase elsewhere: only apply the fix when
+   * `fullText.slice(offset, offset + length)` really equals `original`. Used by /fix-all, where a stale offset must not
    * silently rewrite some other occurrence in a batch nobody reviews.
    */
   strict?: boolean
@@ -313,6 +125,8 @@ export interface FixResult {
   replacement: string
   method?: string
   error?: string
+  /** The document does not exist, or the caller may not read it. */
+  notFound?: boolean
   /**
    * Where the correction was written: 'draft' when the document had a pending
    * draft (the published version is left untouched), 'published' otherwise.
@@ -320,8 +134,7 @@ export interface FixResult {
   target?: 'draft' | 'published'
   /**
    * Offset in the extracted text where the replacement was written, and the
-   * length of the span it replaced. Only set on the offset/search paths (the
-   * legacy substring fallback has no coordinates). Callers use them to
+   * length of the span it replaced. Only set on success. Callers use them to
    * re-align the offsets of the issues still stored for this document — the
    * update carries `skipSpellcheck`, so nothing else will.
    */
@@ -331,16 +144,18 @@ export interface FixResult {
 
 /**
  * Apply a single fix to a document. Core logic used by both fix and fixAll endpoints.
- * Fetches the document, applies the fix, and saves it.
+ * Fetches the document, applies the fix, and saves it, with the permissions of
+ * `caller`: a refused update throws Payload's Forbidden error.
  */
 export async function applyFix(
   payload: Payload,
   params: FixParams,
   pluginConfig: SpellCheckPluginConfig,
   logger?: { info: (msg: string) => void; warn: (msg: string) => void },
+  caller?: PayloadRequest,
 ): Promise<FixResult> {
-  const { id, collection, original, replacement, offset, length, field, strict = false } = params
-  const contentField = field || pluginConfig.contentField || 'content'
+  const { id, collection, original, replacement, offset, length, strict = false } = params
+  const contentField = pluginConfig.contentField || 'content'
 
   const findResult = await payload.find({
     collection,
@@ -348,64 +163,31 @@ export async function applyFix(
     limit: 1,
     depth: 0,
     draft: true,
-    overrideAccess: true,
+    ...asCaller(caller),
+    // A document the caller may not read is not found.
+    disableErrors: true,
   })
 
   if (!findResult.docs.length) {
-    return { success: false, fixesApplied: 0, original, replacement, error: 'Document not found' }
+    return {
+      success: false,
+      fixesApplied: 0,
+      original,
+      replacement,
+      error: 'Document not found',
+      notFound: true,
+    }
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const doc = findResult.docs[0] as any
   const { fullText, segments } = extractAllTextFromDocWithSources(doc, contentField)
 
-  let result: { fixed: boolean; modifiedField: string | null }
-  let method = 'legacy'
-  // Offset in `fullText` where the replacement was written, and the length of
-  // the span it replaced, when known. Used by the post-mutation verification
-  // below and returned so the caller can re-align the remaining issues.
-  let appliedOffset: number | null = null
-  let appliedLength = 0
+  const positioned = typeof offset === 'number' && typeof length === 'number'
 
-  if (typeof offset === 'number' && typeof length === 'number') {
-    const actual = fullText.slice(offset, offset + length)
-
-    if (actual === original) {
-      result = applyFixAtOffset(segments, fullText, offset, length, replacement, doc)
-      method = 'offset'
-      if (result.fixed) {
-        appliedOffset = offset
-        appliedLength = length
-      }
-    } else {
-      const foundOffset = strict ? -1 : findClosestMatch(fullText, original, offset)
-
-      if (foundOffset >= 0) {
-        logger?.info(
-          `[spellcheck/fix] Offset drift corrected: "${original}" at ${foundOffset} (stored: ${offset}, drift: ${foundOffset - offset})`,
-        )
-        result = applyFixAtOffset(segments, fullText, foundOffset, original.length, replacement, doc)
-        method = 'search'
-        if (result.fixed) {
-          appliedOffset = foundOffset
-          appliedLength = original.length
-        }
-      } else {
-        logger?.warn(
-          `[spellcheck/fix] "${original}" not found at offset ${offset} in extracted text (${fullText.length} chars)`,
-        )
-        result = { fixed: false, modifiedField: null }
-      }
-    }
-
-    if (!result.fixed && !strict) {
-      result = legacyFixSubstring(doc, original, replacement, contentField)
-      if (result.fixed) method = 'legacy'
-    }
-  } else if (strict) {
-    // Strict callers (batch fix-all) must supply offset + length: the substring
-    // fallback rewrites the FIRST occurrence in the document, which is the wrong
-    // one as soon as the word appears twice.
+  // Strict callers (batch fix-all) must say where: a batch nobody reviews never
+  // goes looking for the word.
+  if (strict && !positioned) {
     return {
       success: false,
       fixesApplied: 0,
@@ -413,11 +195,33 @@ export async function applyFix(
       replacement,
       error: 'Strict mode requires offset and length',
     }
-  } else {
-    result = legacyFixSubstring(doc, original, replacement, contentField)
   }
 
+  // The phrase must be at its position or, if the text moved since the check,
+  // somewhere that is provably the same place. Otherwise nothing is written:
+  // checking the document again gives a fresh alert.
+  const quote = quoteAround(original, params.context, params.contextOffset)
+  const exact =
+    positioned &&
+    fullText.slice(offset, offset + length) === original &&
+    cutsNoWord(fullText, original, offset, quote)
+  const appliedOffset = exact
+    ? offset!
+    : strict
+      ? -1
+      : findMovedMatch(fullText, original, offset ?? 0, quote)
+  const appliedLength = exact ? length! : original.length
+  const method = exact ? 'offset' : 'search'
+
+  const result =
+    appliedOffset >= 0
+      ? applyFixAtOffset(segments, fullText, appliedOffset, appliedLength, replacement, doc)
+      : { fixed: false, modifiedField: null }
+
   if (!result.fixed || !result.modifiedField) {
+    logger?.warn(
+      `[spellcheck/fix] "${original}" not found where the check saw it (offset ${offset}) — not saving`,
+    )
     return {
       success: false,
       fixesApplied: 0,
@@ -426,25 +230,28 @@ export async function applyFix(
       error: 'Could not locate the text to fix',
     }
   }
+  if (!exact && positioned) {
+    logger?.info(
+      `[spellcheck/fix] Offset drift corrected: "${original}" at ${appliedOffset} (stored: ${offset})`,
+    )
+  }
 
-  // Post-mutation verification. The offset paths mutate a Lexical tree in place;
-  // a mis-aligned offset used to write garbage into the document and still
-  // report success: true. Re-extract from the mutated doc and refuse to persist
-  // unless the replacement really landed where it was supposed to.
-  if (appliedOffset !== null) {
-    const { fullText: verifyText } = extractAllTextFromDocWithSources(doc, contentField)
-    const written = verifyText.slice(appliedOffset, appliedOffset + replacement.length)
-    if (written !== replacement) {
-      logger?.warn(
-        `[spellcheck/fix] Verification failed at offset ${appliedOffset}: expected "${replacement}", got "${written}" — not saving`,
-      )
-      return {
-        success: false,
-        fixesApplied: 0,
-        original,
-        replacement,
-        error: 'Fix verification failed — document left untouched',
-      }
+  // Post-mutation verification. The Lexical tree is mutated in place; a
+  // mis-aligned offset used to write garbage into the document and still report
+  // success: true. Re-extract from the mutated doc and refuse to persist unless
+  // the replacement really landed where it was supposed to.
+  const { fullText: verifyText } = extractAllTextFromDocWithSources(doc, contentField)
+  const written = verifyText.slice(appliedOffset, appliedOffset + replacement.length)
+  if (written !== replacement) {
+    logger?.warn(
+      `[spellcheck/fix] Verification failed at offset ${appliedOffset}: expected "${replacement}", got "${written}" — not saving`,
+    )
+    return {
+      success: false,
+      fixesApplied: 0,
+      original,
+      replacement,
+      error: 'Fix verification failed — document left untouched',
     }
   }
 
@@ -473,16 +280,31 @@ export async function applyFix(
   // Mirror the state we read instead.
   const isPendingDraft = doc._status === 'draft'
 
-  await payload.update({
+  const saved = await payload.update({
     collection,
     id,
     data: updateData,
-    overrideAccess: true,
+    depth: 0,
+    ...asCaller(caller),
     ...(isPendingDraft ? { draft: true } : {}),
     // Anti-loop: this update must not re-trigger the afterChange spellcheck,
     // which would fire a full LanguageTool request per corrected word.
     context: { skipSpellcheck: true },
   })
+
+  // Payload drops, without an error, the fields this caller may not update.
+  if (
+    replacement !== original &&
+    extractAllTextFromDocWithSources(saved, contentField).fullText === fullText
+  ) {
+    return {
+      success: false,
+      fixesApplied: 0,
+      original,
+      replacement,
+      error: 'The correction was not saved: this field cannot be changed with your permissions',
+    }
+  }
 
   return {
     success: true,
@@ -491,6 +313,7 @@ export async function applyFix(
     replacement,
     method,
     target: isPendingDraft ? 'draft' : 'published',
-    ...(appliedOffset !== null ? { appliedOffset, appliedLength } : {}),
+    appliedOffset,
+    appliedLength,
   }
 }

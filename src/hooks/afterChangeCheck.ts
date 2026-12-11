@@ -6,24 +6,35 @@
 import type { CollectionAfterChangeHook } from 'payload'
 import type { SpellCheckPluginConfig } from '../types.js'
 import { recheckDocument } from '../utils/recheck.js'
+import { otherLocale } from '../utils/locale.js'
 
 /**
  * Should this save be skipped?
  *
- * Two loops to break:
+ * A save made in another locale than the default one is left alone: its text
+ * would replace the result of the default locale (see utils/locale.ts).
+ *
+ * And two loops to break:
  *  - `context.skipSpellcheck` — set by our own /fix and /fix-all writes, which
  *    would otherwise fire a fresh LanguageTool request per corrected word.
  *  - autosave — the editor autosaves while typing; each tick used to ship the
- *    whole document (up to 18 000 characters) to LanguageTool. On the free API
- *    (1 req / 3 s) those requests fail in cascade, and a failed check used to
- *    be stored as a perfect score.
+ *    whole document to LanguageTool. On the free API (20 requests per minute)
+ *    those requests fail in cascade, and a failed check used to be stored as a
+ *    perfect score.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function shouldSkip(context: any, req: any): boolean {
   if (context?.skipSpellcheck || req?.context?.skipSpellcheck) return true
+  if (otherLocale(req)) return true
   const autosave = req?.query?.autosave
   return autosave === true || autosave === 'true'
 }
+
+/**
+ * Nobody waits on the hook, so it can queue longer than a request would. The cap
+ * keeps a mass import from piling up checks without end.
+ */
+const HOOK_MAX_WAIT = 5 * 60_000
 
 export function createAfterChangeCheckHook(
   pluginConfig: SpellCheckPluginConfig,
@@ -38,7 +49,9 @@ export function createAfterChangeCheckHook(
           ? collection
           : (collection as { slug: string }).slug
 
-        const outcome = await recheckDocument(req.payload, collectionSlug, doc, pluginConfig)
+        const outcome = await recheckDocument(req.payload, collectionSlug, doc, pluginConfig, {
+          maxWaitMs: HOOK_MAX_WAIT,
+        })
 
         if (!outcome.ok) {
           // Stay silent for the editor, but leave a trace: writing a fake

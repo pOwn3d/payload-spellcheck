@@ -107,15 +107,24 @@ export function extractAllTextFromDoc(
   return extractAllTextFromDocWithSources(doc, contentField).fullText
 }
 
+/** A text-bearing value found in a block structure */
+type BlockContent =
+  | { lexical: LexicalNode }
+  | { parent: Record<string, unknown>; key: string; value: string }
+
+function isPopulatedDocument(record: Record<string, unknown>): boolean {
+  if (typeof record.id === 'number') return true
+  return 'id' in record && ('createdAt' in record || 'updatedAt' in record)
+}
+
 /**
- * Recursively extract text segments from a block structure.
- * Handles richText (Lexical), plain text fields, and nested arrays/objects.
+ * Visit the rich text and plain text fields of a block structure, nested arrays
+ * and objects included. Shared by layout blocks and blocks inside rich text.
  */
-function extractBlockSegments(
+function walkBlock(
   obj: unknown,
-  segments: TextSegment[],
+  visit: (found: BlockContent) => void,
   visited: WeakSet<object>,
-  topField: string,
   depth = 0,
 ): void {
   if (!obj || typeof obj !== 'object' || depth > 10) return
@@ -124,19 +133,25 @@ function extractBlockSegments(
 
   if (Array.isArray(obj)) {
     for (const item of obj) {
-      extractBlockSegments(item, segments, visited, topField, depth + 1)
+      walkBlock(item, visit, visited, depth + 1)
     }
     return
   }
 
   const record = obj as Record<string, unknown>
 
+  // A relationship or upload populated by the read (depth > 0) is another
+  // document: its text is not part of this one, and a depth 0 read has only its
+  // id there. Array rows and blocks carry an id too, but a string one and no
+  // timestamp. The numeric id catches collections with `timestamps: false`.
+  if (depth > 0 && isPopulatedDocument(record)) return
+
   for (const [key, value] of Object.entries(record)) {
     if (SKIP_KEYS.has(key)) continue
 
     // Lexical JSON field
     if (isLexicalJson(value)) {
-      segments.push(buildLexicalSegment(value, topField))
+      visit({ lexical: value })
       continue
     }
 
@@ -147,19 +162,39 @@ function extractBlockSegments(
       if (/^\{.*\}$/.test(value) || /^\[.*\]$/.test(value)) continue
       // Only include fields that look like natural language
       if (PLAIN_TEXT_KEYS.has(key)) {
-        segments.push({
-          text: value,
-          leadingTrim: 0,
-          source: { type: 'plain', parent: record, key, topField },
-        })
+        visit({ parent: record, key, value })
       }
     }
 
     // Recurse into nested objects/arrays
     if (typeof value === 'object' && value !== null) {
-      extractBlockSegments(value, segments, visited, topField, depth + 1)
+      walkBlock(value, visit, visited, depth + 1)
     }
   }
+}
+
+/** Turn the content of a layout block into text segments. */
+function extractBlockSegments(
+  block: unknown,
+  segments: TextSegment[],
+  visited: WeakSet<object>,
+  topField: string,
+): void {
+  walkBlock(
+    block,
+    (found) => {
+      segments.push(
+        'lexical' in found
+          ? buildLexicalSegment(found.lexical, topField)
+          : {
+              text: found.value,
+              leadingTrim: 0,
+              source: { type: 'plain', parent: found.parent, key: found.key, topField },
+            },
+      )
+    },
+    visited,
+  )
 }
 
 // ─── Lexical extraction ─────────────────────────────────────────────────
@@ -183,60 +218,116 @@ export function extractTextFromLexicalRaw(
   node: unknown,
   maxDepth = 50,
 ): string {
-  return extractRecursive(node as LexicalNode, 0, maxDepth)
+  return collectLexicalPieces(node, maxDepth).map((piece) => piece.text).join('')
 }
 
-function extractRecursive(
+/** One run of the extracted text of a Lexical tree */
+export interface LexicalPiece {
+  text: string
+  /** Rewrites the stored string. Absent on separators, which are stored nowhere */
+  write?: (next: string) => void
+  /** A space that is dropped when what follows already separates the words */
+  soft?: boolean
+}
+
+/** Nodes whose content stands on its own line */
+const LINE_NODES = new Set(['paragraph', 'heading', 'listitem', 'quote'])
+
+/**
+ * Flatten a Lexical tree into the pieces of its extracted text, in order.
+ * Extraction and correction both read this list, so their offsets cannot drift.
+ */
+export function collectLexicalPieces(node: unknown, maxDepth = 50): LexicalPiece[] {
+  const pieces: LexicalPiece[] = []
+  walkLexical(node as LexicalNode, pieces, 0, maxDepth)
+  return pieces.filter(
+    (piece, i) => !piece.soft || !/^[\s.,;:!?)\]]/.test(pieces.slice(i + 1).find((p) => p.text)?.text ?? '\n'),
+  )
+}
+
+/** Add a separator unless the text so far is empty or already ends with one. */
+function separate(pieces: LexicalPiece[], separator: '\n' | ' '): void {
+  let i = pieces.length - 1
+  while (i >= 0 && !pieces[i].text) i--
+  const previous = pieces[i]?.text
+  if (previous === undefined) return
+  if (separator === '\n' ? !previous.endsWith('\n') : !/\s$/.test(previous)) {
+    pieces.push({ text: separator })
+  }
+}
+
+function walkLexical(
   node: LexicalNode | LexicalNode[] | null | undefined,
+  pieces: LexicalPiece[],
   depth: number,
   maxDepth: number,
-): string {
-  if (!node || depth > maxDepth) return ''
+): void {
+  if (!node || depth > maxDepth) return
 
   // Handle arrays
   if (Array.isArray(node)) {
-    let text = ''
-    for (const item of node) {
-      text += extractRecursive(item, depth + 1, maxDepth)
-    }
-    return text
+    for (const item of node) walkLexical(item, pieces, depth + 1, maxDepth)
+    return
   }
 
-  if (typeof node !== 'object') return ''
+  if (typeof node !== 'object') return
 
   // Skip code blocks
-  if (node.type && SKIP_TYPES.has(node.type)) return ''
-
-  let text = ''
+  if (node.type && SKIP_TYPES.has(node.type)) return
 
   // Extract text from text nodes (no extra space — Lexical text nodes already contain spaces)
-  if (node.type === 'text' && typeof node.text === 'string') {
-    text += node.text
+  if ((node.type === 'text' || node.type === 'tab') && typeof node.text === 'string') {
+    const leaf = node
+    pieces.push({ text: node.text, write: (next) => { leaf.text = next } })
   }
 
-  // Add line breaks after block-level elements
-  if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'listitem') {
-    // Process children first, then add newline
-    for (const child of node.children || []) {
-      text += extractRecursive(child, depth + 1, maxDepth)
-    }
-    text += '\n'
-    return text
+  if (node.type === 'linebreak') pieces.push({ text: '\n' })
+
+  // Blocks of the rich text editor keep their content in `fields`
+  if (node.type === 'block' || node.type === 'inlineBlock') {
+    walkEmbeddedBlock(node, pieces, depth, maxDepth)
+    return
   }
+
+  const ownLine = Boolean(node.type && LINE_NODES.has(node.type))
+  if (ownLine) separate(pieces, '\n')
 
   // Recurse into children
   if (Array.isArray(node.children)) {
-    for (const child of node.children) {
-      text += extractRecursive(child, depth + 1, maxDepth)
-    }
+    for (const child of node.children) walkLexical(child, pieces, depth + 1, maxDepth)
   }
+
+  // Add line breaks after block-level elements
+  if (ownLine) pieces.push({ text: '\n' })
 
   // Handle root node
-  if (node.root) {
-    text += extractRecursive(node.root, depth + 1, maxDepth)
-  }
+  if (node.root) walkLexical(node.root, pieces, depth + 1, maxDepth)
+}
 
-  return text
+/** A block takes lines of its own; an inline block stays within its sentence. */
+function walkEmbeddedBlock(
+  node: LexicalNode,
+  pieces: LexicalPiece[],
+  depth: number,
+  maxDepth: number,
+): void {
+  const inline = node.type === 'inlineBlock'
+
+  walkBlock(
+    node.fields,
+    (found) => {
+      separate(pieces, inline ? ' ' : '\n')
+      if ('lexical' in found) {
+        walkLexical(found.lexical, pieces, depth + 1, maxDepth)
+      } else {
+        const { parent, key } = found
+        pieces.push({ text: found.value, write: (next) => { parent[key] = next } })
+      }
+      if (inline) pieces.push({ text: ' ', soft: true })
+      else separate(pieces, '\n')
+    },
+    new WeakSet(),
+  )
 }
 
 // ─── Utilities ──────────────────────────────────────────────────────────

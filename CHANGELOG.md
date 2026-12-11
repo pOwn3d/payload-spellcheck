@@ -5,6 +5,125 @@ All notable changes to `@consilioweb/payload-spellcheck` will be documented in t
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.19.0] - 2026-12-11
+
+**Schema change only if your admin collection (`admin.user`) is not `users`** — see the migration
+note below. Otherwise nothing to migrate.
+
+### Security
+
+- **`GET /api/spellcheck/dictionary` no longer returns the author's account.** `addedBy` was
+  populated with access control bypassed, so any caller allowed to use the plugin received the whole
+  user document of whoever had added a word: fields protected by field-level access, sessions and,
+  depending on the Payload version, the API key. The documents that account links to (organisation,
+  tenant…) came with it, as deep as the site's `defaultDepth`, protected fields included. It is now
+  `{ id, name, email }` (`name` and `email` are `null` when unavailable), or `null` for a word
+  without an author. Words carry only `id`, `word`, `createdAt` and `addedBy`: `updatedAt` is no
+  longer returned.
+- **`addedBy` can no longer be written through the REST or GraphQL API** of
+  `spellcheck-dictionary`. A caller allowed to use the plugin could point a word at any account, one
+  that never added a word included, and the list then returned that account's whole user document,
+  with the same fields and linked documents as above, not only its name and email. The word could be
+  deleted afterwards. Only `POST /api/spellcheck/dictionary` now chooses the author: the caller. A word
+  created through the collection API has none; duplicating a word keeps the original author or none,
+  depending on the Payload version.
+- **After upgrading**, if anyone you do not trust as an administrator could ever use the plugin:
+  any signed-in account on 0.12.0 or earlier (published as `@consilioweb/spellcheck`), a custom
+  `access` option, or a second auth collection on 0.15.0 or earlier. Regenerate the API keys and any
+  other secret stored on **every account** of the `users` collection, administrators first, **and in
+  the documents those accounts link to** (organisation, tenant…). Do not limit this to the authors
+  listed in the dictionary: an account could be read this way and leave no word behind.
+
+### Requirements raised
+
+- `payload`, `@payloadcms/next`, `@payloadcms/ui`: `^3.90.0` (was `^3.79.1`). Releases below carry
+  published critical and high advisories.
+- `next` is now declared, as an optional peer: 15 as Payload accepts it, or `>=16.4.1 <17`.
+- `react`: `^19.0.1 || ^19.1.2 || ^19.2.1`. React 18 was announced but `@payloadcms/ui` already
+  required 19.
+- Node: `>=20.9.0` (was `>=18`).
+- `./client` and `./views` are ES modules only. The CommonJS build of `./client` did not load.
+
+### Migration
+
+`spellcheck-dictionary.addedBy` now points at your admin collection. If you have **both** another
+admin collection and a `users` collection, run `payload migrate:create`, then empty the old authors
+before `payload migrate` (`UPDATE spellcheck_dictionary SET added_by_id = NULL;` on SQL databases;
+the words are kept): they are `users` ids, which would be read as ids of the admin collection.
+
+### Changed
+
+- **On a localized site, only the default locale is checked and corrected.** A save in another
+  locale is ignored, `/validate` (with an `id`), `/fix` and `/fix-all` answer `400` there, and a
+  scan reads the default locale. Results stored from another locale are replaced by a new bulk scan.
+- **`/validate`, `/fix`, `/fix-all` and `/bulk` follow the permissions of your collections.** An
+  account allowed by `access` now reads and changes only what its own collection and field access
+  allow. A scan reports a collection it may not read as failed.
+- **`field` on `/fix`** may only name the configured `contentField`.
+- **`access` must return exactly `true`.**
+- **`spellcheck-uninstall` never touches a database.** It prints the SQLite statements that empty
+  the plugin tables. `--force-db` has no effect any more.
+- **`spellcheck-install` and `spellcheck-uninstall` read your files with your project's TypeScript**
+  and write nothing when they do not recognise them.
+
+### Fixed
+
+- **`spellcheck-install` no longer writes an invalid plugins file** (missing comma, multiline
+  import) and only announces the plugin once the written file holds it.
+- **`spellcheck-uninstall` removes only its own call** from a plugins array.
+- **Both scripts exit with code 1 instead of announcing a success** when a step did not happen.
+- **A manual `DROP TABLE` is no longer advised on SQLite**: it breaks edit locks and deletions.
+- **Payload starts when there is no `users` collection**: the dictionary follows `admin.user`.
+- **Saving a translation no longer replaces the result of the default locale.**
+- **A refused correction is shown as such.** The dashboard and the sidebar keep the issue and give the
+  reason instead of removing it.
+- **The screens no longer undo a correction.** They show the issues as `/fix` re-aligned them instead
+  of writing their own list back. The sidebar asks to save a modified form first, then reloads the
+  form with the corrected document.
+- **A correction never lands inside another word.** When the flagged words moved, they are only
+  corrected where they read as in the original alert; otherwise `/fix` answers `success: false` and
+  the document is untouched. The `legacy` substring fallback and `method: 'legacy'` are gone. API
+  callers should send the `context` and `contextOffset` of the issue.
+- **`en`, `de` and `pt` now check spelling.** They are sent to LanguageTool as `en-US`, `de-DE` and
+  `pt-PT`; an explicit variant is kept.
+- **Regional codes are read by their language.** `en-US` gets the English readability formula, and
+  Claude is told the right language for `fr-FR`, `de-DE` and the like.
+- **Long documents are checked in full.** Text past 18 000 characters was silently ignored; it is
+  now sent in several requests. More content therefore reaches LanguageTool than before.
+- **A forced bulk scan stops the previous one** instead of running beside it, and a refused request
+  no longer stops anything.
+- **Scan failures are visible in the dashboard**, with the latest reason. `/status` gains
+  `lastFailure` and `failedCollections`, and `averageScore` is `null` when every check failed.
+- **Words are no longer glued** around line breaks, tabs, quotes and nested lists.
+- **Blocks inside rich text are checked** and can be corrected. Documents with such content have
+  new offsets: run a bulk scan to refresh the stored results.
+- **A save no longer reads the text of related documents** populated inside a block, which shifted
+  every following offset.
+- **A cut, refused or unreadable Claude answer is a failure** instead of "no issue", and the answer
+  is read even when a thinking block comes first.
+- **A deleted document takes its stored result with it**, title and excerpts included. A full scan
+  removes the results left behind by earlier deletions.
+- **The bulk scan no longer skips published documents with a pending draft**; it checks the draft.
+- **A save or a scan no longer erases the Claude remarks**, and stores readability and consistency
+  like `/validate`.
+- **`/validate` with raw `text` stores nothing**, even when an `id` is given.
+
+### Added
+
+- `claudeModel` option. The default model is unchanged.
+
+### Changed
+
+- **Requests to the public LanguageTool API stay within its published limits** and a `429` is
+  retried. A check may now wait for its turn.
+- The dashboard and the sidebar field link to languagetool.org, and the README states that the
+  public API forbids automated requests.
+
+### Development
+
+- Vitest 4; lockfile refreshed and two more pnpm overrides (`dompurify`, `undici` kept on 7).
+- The package is only published from a version tag.
+
 ## [0.18.1] - 2026-09-29
 
 Maintenance release. No change to the plugin's runtime code, options or schema: nothing to migrate.
@@ -707,6 +826,7 @@ perfect score. Several defaults change: read `### Breaking` before updating.
 - CSV-compatible results
 - TypeScript strict mode, full type exports
 
+[0.19.0]: https://github.com/pOwn3d/payload-spellcheck/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/pOwn3d/payload-spellcheck/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/pOwn3d/payload-spellcheck/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/pOwn3d/payload-spellcheck/compare/v0.16.0...v0.17.0

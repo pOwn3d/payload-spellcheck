@@ -11,6 +11,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execSync } from 'node:child_process'
+import { isValidSource, loadTypeScript, parse, walk } from './lib/hostSource.mjs'
 
 /**
  * Read our own package name instead of hardcoding it. The literal used to be
@@ -91,11 +92,113 @@ function findPluginsFile(srcDir) {
   return null
 }
 
+/** The local name under which this file imports `spellcheckPlugin`, if it does. */
+function importedName(ts, sf) {
+  for (const statement of sf.statements) {
+    if (!ts.isImportDeclaration(statement) || statement.moduleSpecifier.text !== PACKAGE_NAME) continue
+    const bindings = statement.importClause?.namedBindings
+    if (!bindings || !ts.isNamedImports(bindings)) continue
+    for (const spec of bindings.elements) {
+      if ((spec.propertyName ?? spec.name).text === 'spellcheckPlugin') return spec.name.text
+    }
+  }
+  return null
+}
+
+function isCalled(ts, sf, name) {
+  let called = false
+  walk(ts, sf, (node) => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name) called = true
+  })
+  return called
+}
+
+/** Whether `spellcheckPlugin` already names something else in this file. */
+function isNameTaken(ts, sf) {
+  let taken = false
+  walk(ts, sf, (node) => {
+    const declares =
+      ts.isImportSpecifier(node) || ts.isImportClause(node) || ts.isNamespaceImport(node) ||
+      ts.isVariableDeclaration(node) || ts.isFunctionDeclaration(node)
+    if (declares && node.name && node.name.text === 'spellcheckPlugin') taken = true
+  })
+  return taken
+}
+
+/** The array literal of a top-level `export const plugins = [...]`. */
+function findPluginsArray(ts, sf) {
+  for (const statement of sf.statements) {
+    if (!ts.isVariableStatement(statement)) continue
+    if (!statement.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue
+    for (const declaration of statement.declarationList.declarations) {
+      if (declaration.name.getText(sf) !== 'plugins') continue
+      let value = declaration.initializer
+      while (value && (ts.isAsExpression(value) || ts.isParenthesizedExpression(value) || ts.isSatisfiesExpression?.(value))) {
+        value = value.expression
+      }
+      return value && ts.isArrayLiteralExpression(value) ? value : null
+    }
+  }
+  return null
+}
+
+function isInPluginsArray(ts, file, code) {
+  const sf = parse(ts, file, code)
+  const name = importedName(ts, sf)
+  return Boolean(
+    name &&
+    findPluginsArray(ts, sf)?.elements.some(
+      (e) => ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === name,
+    ),
+  )
+}
+
 /**
- * Check if the plugin is already imported/used
+ * What to do with the plugins file: `present` (nothing to do), `code` (the new
+ * content) or `refusal` (why it is left alone).
  */
-function isAlreadyInstalled(content) {
-  return content.includes(PACKAGE_NAME)
+function planInstall(ts, file, content, pluginCall) {
+  if (!isValidSource(ts, file, content)) return { refusal: 'the file has a syntax error' }
+  const sf = parse(ts, file, content)
+
+  const name = importedName(ts, sf)
+  if (name) {
+    return isCalled(ts, sf, name)
+      ? { present: true }
+      : { refusal: `${name} is imported but never called` }
+  }
+  if (isNameTaken(ts, sf)) return { refusal: 'the name spellcheckPlugin is already used for something else' }
+
+  const array = findPluginsArray(ts, sf)
+  if (!array) return { refusal: 'no `export const plugins = [...]` array was found' }
+
+  // The array first: it sits after the imports, so their positions do not move.
+  const close = array.getEnd() - 1
+  const lineStart = content.lastIndexOf('\n', close) + 1
+  const ownLine = !content.slice(lineStart, close).trim()
+  const at = ownLine ? lineStart : close
+  let code = content.slice(0, at) + `${ownLine ? '' : '\n'}${pluginCall}\n` + content.slice(at)
+  const last = array.elements[array.elements.length - 1]
+  if (last && !array.elements.hasTrailingComma) {
+    code = code.slice(0, last.getEnd()) + ',' + code.slice(last.getEnd())
+  }
+
+  const importLine = `import { spellcheckPlugin } from '${PACKAGE_NAME}'`
+  const imports = sf.statements.filter((s) => ts.isImportDeclaration(s))
+  if (imports.length === 0) {
+    code = `${importLine}\n${code}`
+  } else {
+    // After the line of the last import, so that a comment on it stays with it.
+    let end = imports[imports.length - 1].getEnd()
+    const newline = code.indexOf('\n', end)
+    if (newline !== -1 && /^[ \t]*(\/\/.*)?\r?$/.test(code.slice(end, newline))) end = newline
+    code = `${code.slice(0, end)}\n${importLine}${code.slice(end)}`
+  }
+
+  if (!isValidSource(ts, file, code) || !isInPluginsArray(ts, file, code)) {
+    return { refusal: 'the edited file would not be valid' }
+  }
+  return { code }
 }
 
 /**
@@ -140,48 +243,33 @@ function main() {
   // ── Step 1: Find plugins file ──
   console.log('  \x1b[36m[1/3]\x1b[0m Finding plugins configuration...')
 
-  const pluginsFile = findPluginsFile(srcDir)
-  if (!pluginsFile) {
-    console.log('  \x1b[33m⚠\x1b[0m  No plugins file found in src/.')
-    console.log('  \x1b[33m⚠\x1b[0m  You need to manually add the plugin to your Payload config:')
+  const stop = (reason) => {
+    console.log(`  \x1b[33m⚠\x1b[0m  ${reason}. No file was changed.`)
+    console.log('  \x1b[33m⚠\x1b[0m  Add the plugin to your Payload config yourself:')
     console.log('')
     console.log(`  \x1b[90mimport { spellcheckPlugin } from '${PACKAGE_NAME}'\x1b[0m`)
-    console.log(`  \x1b[90mspellcheckPlugin({ collections: ${JSON.stringify(config.collections)}, language: '${config.language}' })\x1b[0m`)
+    console.log(`  \x1b[90mspellcheckPlugin({ collections: ${JSON.stringify(config.collections)}, language: ${JSON.stringify(config.language)} })\x1b[0m`)
     console.log('')
-  } else {
-    const relPath = path.relative(projectDir, pluginsFile)
-    console.log(`  \x1b[32m✓\x1b[0m  Found: ${relPath}`)
+    console.log('  \x1b[90mThen run: payload generate:importmap\x1b[0m')
+    console.log('')
+    console.log('  \x1b[33m✗ Install not done.\x1b[0m')
+    console.log('')
+    process.exitCode = 1
+  }
 
-    const content = fs.readFileSync(pluginsFile, 'utf-8')
+  const pluginsFile = findPluginsFile(srcDir)
+  if (!pluginsFile) return stop('No plugins file found in src/')
 
-    if (isAlreadyInstalled(content)) {
-      console.log(`  \x1b[32m✓\x1b[0m  Plugin already configured — skipping.`)
-    } else {
-      // Add import at the top (after last import line)
-      const importLine = `import { spellcheckPlugin } from '${PACKAGE_NAME}'`
-      const lines = content.split('\n')
-      let lastImportIndex = -1
+  const relPath = path.relative(projectDir, pluginsFile)
+  console.log(`  \x1b[32m✓\x1b[0m  Found: ${relPath}`)
 
-      for (let i = 0; i < lines.length; i++) {
-        if (lines[i].trim().startsWith('import ')) {
-          lastImportIndex = i
-        }
-      }
+  const ts = loadTypeScript(projectDir)
+  if (!ts) return stop('TypeScript is not installed in this project, so the file cannot be edited safely')
 
-      if (lastImportIndex >= 0) {
-        lines.splice(lastImportIndex + 1, 0, importLine)
-      } else {
-        lines.unshift(importLine)
-      }
-
-      // Add plugin call before the closing bracket of the plugins array
-      let joined = lines.join('\n')
-
-      // Build plugin config string
-      const collectionsStr = config.collections.map(c => `'${c}'`).join(', ')
-      const pluginCall = `  spellcheckPlugin({
-    collections: [${collectionsStr}],
-    language: '${config.language}',
+  const quote = (value) => `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
+  const pluginCall = `  spellcheckPlugin({
+    collections: [${config.collections.map(quote).join(', ')}],
+    language: ${quote(config.language)},
     checkOnSave: true,
     addSidebarField: true,
     addDashboardView: true,
@@ -191,35 +279,20 @@ function main() {
     customDictionary: ['Next.js', 'Payload', 'TypeScript', 'SEO'],
   }),`
 
-      // Find the plugins array closing bracket and insert before it
-      const pluginsArrayMatch = joined.match(/export\s+const\s+plugins\s*:\s*Plugin\[\]\s*=\s*\[/)
-      if (pluginsArrayMatch) {
-        // Find the last `]` that closes this array
-        const arrayStart = joined.indexOf(pluginsArrayMatch[0])
-        const afterStart = joined.indexOf('[', arrayStart + pluginsArrayMatch[0].length - 1)
+  const plan = planInstall(ts, pluginsFile, fs.readFileSync(pluginsFile, 'utf-8'), pluginCall)
+  if (plan.refusal) return stop(`${relPath}: ${plan.refusal}`)
 
-        // Find matching closing bracket
-        let depth = 0
-        let closingIdx = -1
-        for (let i = afterStart; i < joined.length; i++) {
-          if (joined[i] === '[') depth++
-          else if (joined[i] === ']') {
-            depth--
-            if (depth === 0) {
-              closingIdx = i
-              break
-            }
-          }
-        }
-
-        if (closingIdx > 0) {
-          joined = joined.slice(0, closingIdx) + pluginCall + '\n' + joined.slice(closingIdx)
-        }
-      }
-
-      fs.writeFileSync(pluginsFile, joined, 'utf-8')
-      console.log(`  \x1b[32m✓\x1b[0m  Plugin added to ${relPath}`)
+  if (plan.present) {
+    console.log(`  \x1b[32m✓\x1b[0m  Plugin already configured — skipping.`)
+  } else {
+    fs.writeFileSync(pluginsFile, plan.code, 'utf-8')
+    // Announced only once the file on disk is seen to hold the import and the call.
+    if (!isInPluginsArray(ts, pluginsFile, fs.readFileSync(pluginsFile, 'utf-8'))) {
+      console.log(`  \x1b[33m✗ ${relPath} does not hold the plugin after writing. Check it.\x1b[0m`)
+      process.exitCode = 1
+      return
     }
+    console.log(`  \x1b[32m✓\x1b[0m  Plugin added to ${relPath}`)
   }
 
   console.log('')
@@ -227,12 +300,19 @@ function main() {
   // ── Step 2: Regenerate importmap ──
   console.log('  \x1b[36m[2/3]\x1b[0m Regenerating importmap...')
   const importmapCmd = pm === 'npm' ? 'npx payload' : `${pm} payload`
-  run(`${importmapCmd} generate:importmap`, projectDir)
+  if (!run(`${importmapCmd} generate:importmap`, projectDir)) {
+    console.log('')
+    console.log('  \x1b[33m✗ The plugin is configured, but the import map was not regenerated.\x1b[0m')
+    console.log(`  Run it before starting the admin: \x1b[90m${importmapCmd} generate:importmap\x1b[0m`)
+    console.log('')
+    process.exitCode = 1
+    return
+  }
 
   console.log('')
 
   // ── Step 3: Summary ──
-  console.log('  \x1b[36m[3/3]\x1b[0m Post-install checks...')
+  console.log('  \x1b[36m[3/3]\x1b[0m What to expect...')
   console.log('  \x1b[32m✓\x1b[0m  Collection \x1b[33mspellcheck-results\x1b[0m will be auto-created on first boot')
   console.log('  \x1b[32m✓\x1b[0m  Endpoints registered: /api/spellcheck/validate, /api/spellcheck/fix, /api/spellcheck/bulk')
   console.log('  \x1b[32m✓\x1b[0m  Sidebar field added to editor')

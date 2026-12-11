@@ -396,3 +396,161 @@ describe('/fix — stored issues after a single correction', () => {
     )
   })
 })
+
+// ─── A stale alert never lands on another word ──────────────────────────
+
+describe('applyFix — an alert that no longer matches the text', () => {
+  /** An alert as the scan of `scanned` would have stored it. */
+  function alertOn(scanned: string, word: string, from = 0) {
+    const offset = scanned.indexOf(word, from)
+    const start = Math.max(0, offset - 40)
+    return {
+      original: word,
+      offset,
+      length: word.length,
+      context: `${start > 0 ? '...' : ''}${scanned.slice(start, offset + word.length + 40).replace(/\n/g, ' ')}`,
+      contextOffset: offset - start + (start > 0 ? 3 : 0),
+    }
+  }
+
+  async function run(
+    paragraphs: string[],
+    alert: { original: string; offset?: number; length?: number; context?: string; contextOffset?: number },
+    replacement: string,
+  ) {
+    const d: AnyDoc = { id: 1, content: lexical(paragraphs.map(para)) }
+    const { payload, updates } = fakePayload(d)
+    const res = await applyFix(payload, { id: 1, collection: 'pages', replacement, ...alert }, {})
+    return { res, updates, text: extractAllTextFromDoc(d, 'content') }
+  }
+
+  const stale = alertOn('Voici ca. Prenez la carte.', 'ca')
+
+  it.each([
+    ['its position and context', stale],
+    ['its position only', { original: 'ca', offset: stale.offset, length: 2 }],
+    ['no position', { original: 'ca' }],
+  ])('leaves "carte" alone, with %s', async (_label, alert) => {
+    const { res, updates, text } = await run(['Voici ça. Prenez la carte.'], alert, 'ça')
+
+    expect(res).toMatchObject({ success: false, error: 'Could not locate the text to fix' })
+    expect(updates).toHaveLength(0)
+    expect(text).toBe('Voici ça. Prenez la carte.')
+  })
+
+  it('refuses an exact position that now falls inside a longer word', async () => {
+    const { res, updates } = await run(['La carte.'], { original: 'ca', offset: 3, length: 2 }, 'ça')
+
+    expect(res.success).toBe(false)
+    expect(updates).toHaveLength(0)
+  })
+
+  it('does not take a decomposed accented letter for a word boundary', async () => {
+    const { res, updates } = await run(['Voici c̦a.'], { original: 'Voici c' }, 'Voilà c')
+
+    expect(res.success).toBe(false)
+    expect(updates).toHaveLength(0)
+  })
+
+  it('refuses a whole word whose surroundings are not the ones of the alert', async () => {
+    const alert = alertOn('Voici ca. Prenez la carte.', 'ca')
+    const { res, updates } = await run(['Voici ça. Prenez la carte, ou tapez ca ici.'], alert, 'ça')
+
+    expect(res.success).toBe(false)
+    expect(updates).toHaveLength(0)
+  })
+
+  it('does not rewrite inline code that happens to hold the word', async () => {
+    const d: AnyDoc = {
+      id: 1,
+      content: lexical([
+        para('Voici ça. Prenez la carte.'),
+        { type: 'paragraph', children: [{ type: 'text', text: 'Tapez ' }, { type: 'text', text: 'ca', format: 16 }] },
+      ]),
+    }
+    const { payload, updates } = fakePayload(d)
+
+    const res = await applyFix(payload, { id: 1, collection: 'pages', replacement: 'ça', ...stale }, {})
+
+    expect(res.success).toBe(false)
+    expect(updates).toHaveLength(0)
+  })
+
+  it('follows the word when text was inserted before it', async () => {
+    const alert = alertOn('Le chien dorrt sur le tapis.', 'dorrt')
+    const { res, text } = await run(
+      ['Une nouvelle introduction.', 'Le chien dorrt sur le tapis.'],
+      alert,
+      'dort',
+    )
+
+    expect(res).toMatchObject({ success: true, method: 'search' })
+    expect(text).toBe('Une nouvelle introduction.\nLe chien dort sur le tapis.')
+  })
+
+  it('picks the occurrence of the alert over a closer one', async () => {
+    const alert = alertOn('Le chat est la. Il dort la depuis midi.', 'la', 20)
+    const { res, text } = await run(
+      ['Voici encore et toujours la suite. Le chat est la. Il dort la depuis midi.'],
+      alert,
+      'là',
+    )
+
+    expect(res.success).toBe(true)
+    expect(text).toBe('Voici encore et toujours la suite. Le chat est la. Il dort là depuis midi.')
+  })
+
+  it('still finds the word after a neighbouring one was edited', async () => {
+    const alert = alertOn('Ils on mangé une pome rouge hier soir.', 'pome')
+    const { res, text } = await run(['Enfin, ils ont mangé une pome rouge hier soir.'], alert, 'pomme')
+
+    expect(res.success).toBe(true)
+    expect(text).toBe('Enfin, ils ont mangé une pomme rouge hier soir.')
+  })
+
+  it('reads a line break of the document as the space of the excerpt', async () => {
+    const alert = alertOn('Titre\nca va', 'ca')
+    const { res, text } = await run(['Ajout.', 'Titre', 'ca va'], alert, 'ça')
+
+    expect(res).toMatchObject({ success: true, method: 'search' })
+    expect(text).toBe('Ajout.\nTitre\nça va')
+  })
+
+  it('applies an alert that covers part of a word, as it was scanned', async () => {
+    const alert = alertOn('Une table de 3x4 mètres.', 'x')
+    const { res, text } = await run(['Une table de 3x4 mètres.'], alert, '×')
+
+    expect(res).toMatchObject({ success: true, method: 'offset' })
+    expect(text).toBe('Une table de 3×4 mètres.')
+  })
+
+  it('uses the context when no position is given', async () => {
+    const { original, context, contextOffset } = alertOn('Il dort la depuis midi.', 'la')
+    const { res, text } = await run(
+      ['Voici la suite. Il dort la depuis midi.'],
+      { original, context, contextOffset },
+      'là',
+    )
+
+    expect(res.success).toBe(true)
+    expect(text).toBe('Voici la suite. Il dort là depuis midi.')
+  })
+
+  it('passes the context of the request to the correction', async () => {
+    const d: AnyDoc = { id: 1, content: lexical([para('Voici ça. Prenez la carte, ou tapez ca ici.')]) }
+    const { payload, updates } = fakePayload(d)
+    const handler = createFixHandler({ collections: ['pages'] })
+
+    const res = await handler(
+      fixAllReq(payload, {
+        id: 1,
+        collection: 'pages',
+        replacement: 'ça',
+        ...alertOn('Voici ca. Prenez la carte.', 'ca'),
+      }),
+    )
+
+    expect((await res.json()).success).toBe(false)
+    expect(updates).toHaveLength(0)
+  })
+})

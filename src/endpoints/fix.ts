@@ -2,7 +2,8 @@
  * Fix endpoint — apply a spelling correction at a precise offset in the document.
  *
  * POST /api/spellcheck/fix
- * Body: { id, collection, original, replacement, offset?, length?, field? }
+ * Body: { id, collection, original, replacement, offset?, length?, context?, contextOffset?, field? }
+ * `field` may only name the configured content field.
  *
  * Delegates to fixCore.applyFix() for the actual fix logic.
  */
@@ -12,6 +13,8 @@ import type { SpellCheckPluginConfig } from '../types.js'
 import { applyFix } from './fixCore.js'
 import { realignStoredResult } from '../utils/realignIssues.js'
 import { createAccessGuard } from './access.js'
+import { isForbidden } from './callerAccess.js'
+import { refuseOtherLocale } from '../utils/locale.js'
 
 export function createFixHandler(
   pluginConfig: SpellCheckPluginConfig,
@@ -22,15 +25,20 @@ export function createFixHandler(
       // RBAC: check access (default: admin only)
       if (!guard.isAllowed(req)) return guard.forbidden()
 
+      const refused = refuseOtherLocale(req)
+      if (refused) return refused
+
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const body = await (req as any).json()
-      const { id, collection, original, replacement, offset, length, field } = body as {
+      const { id, collection, original, replacement, offset, length, context, contextOffset, field } = body as {
         id: string | number
         collection: string
         original: string
         replacement: string
         offset?: number
         length?: number
+        context?: string
+        contextOffset?: number
         field?: string
       }
 
@@ -55,11 +63,17 @@ export function createFixHandler(
         return Response.json({ error: 'id must be a non-empty string' }, { status: 400 })
       }
 
+      const contentField = pluginConfig.contentField || 'content'
+      if (field && field !== contentField) {
+        return Response.json({ error: `field must be "${contentField}"` }, { status: 400 })
+      }
+
       const result = await applyFix(
         req.payload,
-        { id, collection, original, replacement, offset, length, field },
+        { id, collection, original, replacement, offset, length, context, contextOffset },
         pluginConfig,
         req.payload.logger,
+        req,
       )
 
       // The write above carries `context: { skipSpellcheck: true }`, so the
@@ -85,6 +99,7 @@ export function createFixHandler(
       return Response.json(result)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Internal server error'
+      if (isForbidden(error)) return Response.json({ error: message }, { status: 403 })
       req.payload.logger.error(`[spellcheck/fix] Error: ${message}`)
       return Response.json({ error: message }, { status: 500 })
     }

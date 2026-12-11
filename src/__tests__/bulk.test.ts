@@ -97,6 +97,10 @@ function harness(
   return { calls, req, handler }
 }
 
+/** Queries on the scanned collection, not the plugin's own bookkeeping ones. */
+const pageCalls = (calls: FindCall[], limit: number) =>
+  calls.filter((c) => c.collection === 'pages' && c.limit === limit)
+
 /** Poll /status until the scan leaves the 'running' state. */
 async function waitForScan(
   status: (r: AnyReq) => Promise<Response>,
@@ -127,8 +131,8 @@ describe('bulk scan pagination', () => {
     // `limit: 0` means "every document, in one array" — the whole point.
     expect(calls.some((c) => c.limit === 0)).toBe(false)
     // One counting query, then fixed-size pages.
-    expect(calls.filter((c) => c.limit === 1)).toHaveLength(1)
-    const pages = calls.filter((c) => c.limit === 200)
+    expect(pageCalls(calls, 1)).toHaveLength(1)
+    const pages = pageCalls(calls, 200)
     expect(pages.length).toBeGreaterThan(1)
     expect(pages.map((c) => c.page)).toEqual([1, 2, 3])
     expect(done.totalDocuments).toBe(450)
@@ -144,7 +148,7 @@ describe('bulk scan pagination', () => {
     expect(done.total).toBe(150)
     expect(done.totalDocuments).toBe(150)
     // A single page was enough; the remaining 800 documents were never fetched.
-    expect(calls.filter((c) => c.limit === 200)).toHaveLength(1)
+    expect(pageCalls(calls, 200)).toHaveLength(1)
   })
 
   it('still scans the whole corpus when the answer carries no hasNextPage', async () => {
@@ -160,7 +164,7 @@ describe('bulk scan pagination', () => {
     expect(done.status).toBe('completed')
     expect(done.totalDocuments).toBe(450)
     // Pages 1 and 2 are full, page 3 holds the last 50 and ends the walk.
-    expect(calls.filter((c) => c.limit === 200).map((c) => c.page)).toEqual([1, 2, 3])
+    expect(pageCalls(calls, 200).map((c) => c.page)).toEqual([1, 2, 3])
     // A missing `totalDocs` must not poison the progress counter either.
     expect(Number.isNaN(done.total as number)).toBe(false)
   })
@@ -178,6 +182,6 @@ describe('bulk scan pagination', () => {
     expect(done.status).toBe('completed')
     expect(done.totalDocuments).toBe(450)
     // Three full-ish pages plus the empty one that stops the loop.
-    expect(calls.filter((c) => c.limit === 200).map((c) => c.page)).toEqual([1, 2, 3, 4])
+    expect(pageCalls(calls, 200).map((c) => c.page)).toEqual([1, 2, 3, 4])
   })
 })
