@@ -5,7 +5,7 @@
 
 'use client'
 
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { getTranslations, type SpellcheckTranslations, type SpellcheckLocale } from '../i18n.js'
 
 // Try to detect locale from Payload's useTranslation hook
@@ -24,33 +24,27 @@ try {
   // @payloadcms/ui not available — use browser locale
 }
 
-/**
- * Detect the active locale from Payload or the browser.
- */
-function detectLocale(): SpellcheckLocale {
-  if (usePayloadLocale) {
-    try {
-      const lang = usePayloadLocale()
-      if (lang.startsWith('en')) return 'en'
-      return 'fr'
-    } catch {
-      // Hook called outside provider — fallback
-    }
+/** The admin's language, when Payload's hook can be reached. */
+function detectPayloadLocale(): SpellcheckLocale | null {
+  if (!usePayloadLocale) return null
+  try {
+    return usePayloadLocale().startsWith('en') ? 'en' : 'fr'
+  } catch {
+    // Hook called outside provider — fallback
+    return null
   }
-
-  // Browser locale fallback
-  if (typeof navigator !== 'undefined') {
-    const lang = navigator.language || ''
-    if (lang.startsWith('en')) return 'en'
-  }
-
-  return 'fr'
 }
 
 /**
  * React hook returning spellcheck translations for the active locale.
  */
 export function useSpellcheckI18n(): SpellcheckTranslations {
-  const locale = detectLocale()
+  // The browser's language is only read after mount: Node has a `navigator` too
+  // (en-US), and a first render that differs from the server's breaks hydration.
+  const [browserLocale, setBrowserLocale] = useState<SpellcheckLocale>('fr')
+  useEffect(() => {
+    if (navigator.language?.startsWith('en')) setBrowserLocale('en')
+  }, [])
+  const locale = detectPayloadLocale() ?? browserLocale
   return useMemo(() => getTranslations(locale), [locale])
 }
