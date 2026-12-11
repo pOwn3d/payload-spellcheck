@@ -119,12 +119,15 @@ yarn add @consilioweb/payload-spellcheck
 > `3.2x`. Nothing in the plugin uses an API newer than `3.79.1`.
 
 An installer binary is shipped with the package. It adds the plugin call to your plugins file
-(`src/plugins/index.ts`, `src/plugins.ts`, or any file exporting `plugins` as a `Plugin[]`) and
-regenerates the import map:
+(`src/plugins/index.ts`, `src/plugins.ts`, or a file under `src/` exporting `plugins` as a
+`Plugin[]`) and regenerates the import map:
 
 ```bash
 npx spellcheck-install --collections pages,posts --language fr
 ```
+
+It edits an `export const plugins = [...]` array, using the TypeScript installed in your project.
+When it does not recognise the file, it writes nothing, prints the lines to add and exits with code 1.
 
 ## Quick Start
 
@@ -879,40 +882,35 @@ import { SpellCheckView } from '@consilioweb/payload-spellcheck/views'
 npx spellcheck-uninstall
 ```
 
-It removes the plugin's imports and calls from your source files, removes the dependency,
-regenerates the import map — and, **on SQLite only**, drops the plugin tables and indexes.
+It removes the plugin's imports and calls from your source files, removes the dependency and
+regenerates the import map. When one of your files uses the plugin in a way it does not recognise
+(assigned to a variable, behind a condition, re-exported), it changes nothing, names the file and
+line, and exits with code 1.
 
-- `--keep-data` — keep the database tables.
-- `--force-db` — drop the tables even when the plugin is not detected in the project. The database
-  step is the only irreversible one, so by default it runs only when the plugin is actually found
-  (a cleaned source file, or the dependency declared in `package.json`).
+**It never touches a database.** It prints the SQLite statements that empty the plugin tables, for
+you to run after a backup.
 
-> **The database step is SQLite-only, and it fails quietly elsewhere.** The script looks for `*.db`
-> files in the project root and in `data/`, then shells out to the `sqlite3` binary. On PostgreSQL
-> and on MongoDB it finds no such file, reports nothing, and leaves both tables in place. The source
-> and dependency cleanup still runs correctly — only the data is left behind. Use the manual
-> statements below on those adapters.
+- `--keep-data` — do not print the database statements.
 
 ### Manual
 
 1. Remove the plugin from your config.
 2. Run `npx payload generate:importmap`.
-3. Optionally drop the tables. **Pick the block for your adapter** — the automatic script only ever
-   covers the first one:
+3. Optionally clean the database, after a backup: deleting cannot be undone. **Pick the block for
+   your adapter.**
 
 ```sql
--- SQLite
-DROP INDEX IF EXISTS `spellcheck_results_doc_id_idx`;
-DROP INDEX IF EXISTS `spellcheck_results_collection_idx`;
-DROP INDEX IF EXISTS `spellcheck_results_last_checked_idx`;
-DROP INDEX IF EXISTS `spellcheck_dictionary_word_idx`;
-DROP TABLE IF EXISTS `spellcheck_results`;
-DROP TABLE IF EXISTS `spellcheck_dictionary`;
-
--- Also clear the rows the lock table keeps for those documents:
+-- SQLite: empties the plugin tables
 DELETE FROM `payload_locked_documents_rels` WHERE `spellcheck_results_id` IS NOT NULL;
 DELETE FROM `payload_locked_documents_rels` WHERE `spellcheck_dictionary_id` IS NOT NULL;
+DELETE FROM `spellcheck_results`;
+DELETE FROM `spellcheck_dictionary`;
 ```
+
+> **SQLite: do not `DROP` these two tables by hand.** `payload_locked_documents_rels` refers to
+> them, and edit locks and document deletions then fail with `no such table`. To drop them, run
+> `npx payload migrate:create` once the plugin is out of your config and, in the generated file, move
+> `PRAGMA foreign_keys=OFF;` above the first `DROP TABLE` before running `npx payload migrate`.
 
 ```sql
 -- PostgreSQL

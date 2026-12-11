@@ -16,9 +16,18 @@ No schema change: nothing to migrate.
   allow. A scan reports a collection it may not read as failed.
 - **`field` on `/fix`** may only name the configured `contentField`.
 - **`access` must return exactly `true`.**
+- **`spellcheck-uninstall` never touches a database.** It prints the SQLite statements that empty
+  the plugin tables. `--force-db` has no effect any more.
+- **`spellcheck-install` and `spellcheck-uninstall` read your files with your project's TypeScript**
+  and write nothing when they do not recognise them.
 
 ### Fixed
 
+- **`spellcheck-install` no longer writes an invalid plugins file** (missing comma, multiline
+  import) and only announces the plugin once the written file holds it.
+- **`spellcheck-uninstall` removes only its own call** from a plugins array.
+- **Both scripts exit with code 1 instead of announcing a success** when a step did not happen.
+- **A manual `DROP TABLE` is no longer advised on SQLite**: it breaks edit locks and deletions.
 - **A refused correction is shown as such.** The dashboard and the sidebar keep the issue and give the
   reason instead of removing it.
 - **The screens no longer undo a correction.** They show the issues as `/fix` re-aligned them instead
