@@ -252,14 +252,16 @@ const SpellCheckFieldInner: React.FC = () => {
     }
   }, [])
 
-  const handleFix = useCallback(async (original: string, replacement: string, offset?: number, length?: number) => {
+  const handleFix = useCallback(async (issue: SpellCheckIssue, replacement: string) => {
+    // The context lets the server refuse rather than correct another word.
+    const { original, offset, length, context, contextOffset } = issue
     if (!id || !collectionSlug) return
 
     try {
       const res = await fetch('/api/spellcheck/fix', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, collection: collectionSlug, original, replacement, offset, length }),
+        body: JSON.stringify({ id, collection: collectionSlug, original, replacement, offset, length, context, contextOffset }),
       })
 
       if (res.ok) {
@@ -332,7 +334,7 @@ const SpellCheckFieldInner: React.FC = () => {
                   key={`${issue.ruleId}-${issue.offset}-${i}`}
                   issue={issue}
                   t={t}
-                  onFix={handleFix}
+                  onFix={(_original, replacement) => handleFix(issue, replacement)}
                   onIgnore={() => {
                     removeIssue({ offset: issue.offset, ruleId: issue.ruleId })
                     // Persist to ignoredIssues (survives rescans)

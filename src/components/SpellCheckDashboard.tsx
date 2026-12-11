@@ -565,16 +565,16 @@ export const SpellCheckDashboard: React.FC = () => {
   const handleFix = useCallback(async (
     docId: string,
     collection: string,
-    original: string,
+    issue: SpellCheckIssue,
     replacement: string,
-    offset?: number,
-    length?: number,
   ) => {
+    // The context lets the server refuse rather than correct another word.
+    const { original, offset, length, context, contextOffset } = issue
     try {
       const res = await fetch('/api/spellcheck/fix', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: docId, collection, original, replacement, offset, length }),
+        body: JSON.stringify({ id: docId, collection, original, replacement, offset, length, context, contextOffset }),
       })
       if (res.ok) {
         removeIssueFromResults(docId, collection, { offset, original })
@@ -1266,8 +1266,8 @@ export const SpellCheckDashboard: React.FC = () => {
                               <IssueCard
                                 key={`${issue.ruleId}-${issue.offset}-${i}`}
                                 issue={issue}
-                                onFix={(original, replacement, offset, length) =>
-                                  handleFix(r.docId, r.collection, original, replacement, offset, length)
+                                onFix={(_original, replacement) =>
+                                  handleFix(r.docId, r.collection, issue, replacement)
                                 }
                                 onIgnore={() => handleIgnore(r.docId, r.collection, issue.ruleId, issue.offset, issue.original)}
                                 onAddToDict={handleAddToDict}

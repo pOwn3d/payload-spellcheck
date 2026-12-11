@@ -10,8 +10,9 @@ import {
   extractAllTextFromDocWithSources,
   type TextSegment,
 } from '../engine/lexicalParser.js'
+import type { LexicalNode } from '../engine/shared.js'
+import { cutsNoWord, findMovedMatch, quoteAround } from '../engine/wordMatch.js'
 import { asCaller } from './callerAccess.js'
-import { type LexicalNode, PLAIN_TEXT_KEYS } from '../engine/shared.js'
 
 // ─── Offset-based Lexical tree fix ──────────────────────────────────────
 
@@ -97,108 +98,6 @@ function applyFixToSegment(
   }
 }
 
-// ─── Legacy fallback ────────────────────────────────────────────────────
-
-function legacyApplyToLexical(data: LexicalNode, original: string, replacement: string): boolean {
-  const piece = collectLexicalPieces(data).find((p) => p.write && p.text.includes(original))
-  if (!piece) return false
-  piece.write!(piece.text.replace(original, replacement))
-  return true
-}
-
-function legacyApplyInObject(
-  obj: unknown,
-  original: string,
-  replacement: string,
-  depth = 0,
-): boolean {
-  if (!obj || typeof obj !== 'object' || depth > 10) return false
-
-  if (Array.isArray(obj)) {
-    return obj.some((item) => legacyApplyInObject(item, original, replacement, depth + 1))
-  }
-
-  const record = obj as Record<string, unknown>
-
-  for (const [key, value] of Object.entries(record)) {
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      const v = value as Record<string, unknown>
-      if (v.root && typeof v.root === 'object') {
-        if (legacyApplyToLexical(value as LexicalNode, original, replacement)) return true
-        continue
-      }
-    }
-
-    if (typeof value === 'string' && value.includes(original)) {
-      if (PLAIN_TEXT_KEYS.has(key)) {
-        record[key] = value.replace(original, replacement)
-        return true
-      }
-    }
-
-    if (typeof value === 'object' && value !== null) {
-      if (legacyApplyInObject(value, original, replacement, depth + 1)) return true
-    }
-  }
-
-  return false
-}
-
-function legacyFixSubstring(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  docClone: any,
-  original: string,
-  replacement: string,
-  contentField: string,
-): { fixed: boolean; modifiedField: string | null } {
-  if (typeof docClone.title === 'string' && docClone.title.includes(original)) {
-    docClone.title = docClone.title.replace(original, replacement)
-    return { fixed: true, modifiedField: 'title' }
-  }
-
-  if (docClone.hero?.richText) {
-    if (legacyApplyToLexical(docClone.hero.richText, original, replacement)) {
-      return { fixed: true, modifiedField: 'hero' }
-    }
-  }
-
-  if (docClone[contentField]) {
-    if (legacyApplyToLexical(docClone[contentField], original, replacement)) {
-      return { fixed: true, modifiedField: contentField }
-    }
-  }
-
-  if (Array.isArray(docClone.layout)) {
-    for (const block of docClone.layout) {
-      if (legacyApplyInObject(block, original, replacement)) {
-        return { fixed: true, modifiedField: 'layout' }
-      }
-    }
-  }
-
-  return { fixed: false, modifiedField: null }
-}
-
-// ─── Search-based offset correction ─────────────────────────────────────
-
-function findClosestMatch(text: string, needle: string, expectedOffset: number): number {
-  if (!needle) return -1
-
-  const occurrences: number[] = []
-  let idx = text.indexOf(needle)
-  while (idx !== -1) {
-    occurrences.push(idx)
-    idx = text.indexOf(needle, idx + 1)
-  }
-
-  if (occurrences.length === 0) return -1
-  if (occurrences.length === 1) return occurrences[0]
-
-  return occurrences.reduce((closest, curr) =>
-    Math.abs(curr - expectedOffset) < Math.abs(closest - expectedOffset) ? curr : closest,
-  )
-}
-
 // ─── Public API ─────────────────────────────────────────────────────────
 
 export interface FixParams {
@@ -208,10 +107,12 @@ export interface FixParams {
   replacement: string
   offset?: number
   length?: number
+  /** Excerpt stored with the alert, and where `original` sits in it */
+  context?: string
+  contextOffset?: number
   /**
-   * Refuse every heuristic fallback (closest-match search, substring replace)
-   * and only apply the fix when `fullText.slice(offset, offset + length)`
-   * really equals `original`. Used by /fix-all, where a stale offset must not
+   * Never look for the phrase elsewhere: only apply the fix when
+   * `fullText.slice(offset, offset + length)` really equals `original`. Used by /fix-all, where a stale offset must not
    * silently rewrite some other occurrence in a batch nobody reviews.
    */
   strict?: boolean
@@ -233,8 +134,7 @@ export interface FixResult {
   target?: 'draft' | 'published'
   /**
    * Offset in the extracted text where the replacement was written, and the
-   * length of the span it replaced. Only set on the offset/search paths (the
-   * legacy substring fallback has no coordinates). Callers use them to
+   * length of the span it replaced. Only set on success. Callers use them to
    * re-align the offsets of the issues still stored for this document — the
    * update carries `skipSpellcheck`, so nothing else will.
    */
@@ -283,53 +183,11 @@ export async function applyFix(
   const doc = findResult.docs[0] as any
   const { fullText, segments } = extractAllTextFromDocWithSources(doc, contentField)
 
-  let result: { fixed: boolean; modifiedField: string | null }
-  let method = 'legacy'
-  // Offset in `fullText` where the replacement was written, and the length of
-  // the span it replaced, when known. Used by the post-mutation verification
-  // below and returned so the caller can re-align the remaining issues.
-  let appliedOffset: number | null = null
-  let appliedLength = 0
+  const positioned = typeof offset === 'number' && typeof length === 'number'
 
-  if (typeof offset === 'number' && typeof length === 'number') {
-    const actual = fullText.slice(offset, offset + length)
-
-    if (actual === original) {
-      result = applyFixAtOffset(segments, fullText, offset, length, replacement, doc)
-      method = 'offset'
-      if (result.fixed) {
-        appliedOffset = offset
-        appliedLength = length
-      }
-    } else {
-      const foundOffset = strict ? -1 : findClosestMatch(fullText, original, offset)
-
-      if (foundOffset >= 0) {
-        logger?.info(
-          `[spellcheck/fix] Offset drift corrected: "${original}" at ${foundOffset} (stored: ${offset}, drift: ${foundOffset - offset})`,
-        )
-        result = applyFixAtOffset(segments, fullText, foundOffset, original.length, replacement, doc)
-        method = 'search'
-        if (result.fixed) {
-          appliedOffset = foundOffset
-          appliedLength = original.length
-        }
-      } else {
-        logger?.warn(
-          `[spellcheck/fix] "${original}" not found at offset ${offset} in extracted text (${fullText.length} chars)`,
-        )
-        result = { fixed: false, modifiedField: null }
-      }
-    }
-
-    if (!result.fixed && !strict) {
-      result = legacyFixSubstring(doc, original, replacement, contentField)
-      if (result.fixed) method = 'legacy'
-    }
-  } else if (strict) {
-    // Strict callers (batch fix-all) must supply offset + length: the substring
-    // fallback rewrites the FIRST occurrence in the document, which is the wrong
-    // one as soon as the word appears twice.
+  // Strict callers (batch fix-all) must say where: a batch nobody reviews never
+  // goes looking for the word.
+  if (strict && !positioned) {
     return {
       success: false,
       fixesApplied: 0,
@@ -337,11 +195,33 @@ export async function applyFix(
       replacement,
       error: 'Strict mode requires offset and length',
     }
-  } else {
-    result = legacyFixSubstring(doc, original, replacement, contentField)
   }
 
+  // The phrase must be at its position or, if the text moved since the check,
+  // somewhere that is provably the same place. Otherwise nothing is written:
+  // checking the document again gives a fresh alert.
+  const quote = quoteAround(original, params.context, params.contextOffset)
+  const exact =
+    positioned &&
+    fullText.slice(offset, offset + length) === original &&
+    cutsNoWord(fullText, original, offset, quote)
+  const appliedOffset = exact
+    ? offset!
+    : strict
+      ? -1
+      : findMovedMatch(fullText, original, offset ?? 0, quote)
+  const appliedLength = exact ? length! : original.length
+  const method = exact ? 'offset' : 'search'
+
+  const result =
+    appliedOffset >= 0
+      ? applyFixAtOffset(segments, fullText, appliedOffset, appliedLength, replacement, doc)
+      : { fixed: false, modifiedField: null }
+
   if (!result.fixed || !result.modifiedField) {
+    logger?.warn(
+      `[spellcheck/fix] "${original}" not found where the check saw it (offset ${offset}) — not saving`,
+    )
     return {
       success: false,
       fixesApplied: 0,
@@ -350,25 +230,28 @@ export async function applyFix(
       error: 'Could not locate the text to fix',
     }
   }
+  if (!exact && positioned) {
+    logger?.info(
+      `[spellcheck/fix] Offset drift corrected: "${original}" at ${appliedOffset} (stored: ${offset})`,
+    )
+  }
 
-  // Post-mutation verification. The offset paths mutate a Lexical tree in place;
-  // a mis-aligned offset used to write garbage into the document and still
-  // report success: true. Re-extract from the mutated doc and refuse to persist
-  // unless the replacement really landed where it was supposed to.
-  if (appliedOffset !== null) {
-    const { fullText: verifyText } = extractAllTextFromDocWithSources(doc, contentField)
-    const written = verifyText.slice(appliedOffset, appliedOffset + replacement.length)
-    if (written !== replacement) {
-      logger?.warn(
-        `[spellcheck/fix] Verification failed at offset ${appliedOffset}: expected "${replacement}", got "${written}" — not saving`,
-      )
-      return {
-        success: false,
-        fixesApplied: 0,
-        original,
-        replacement,
-        error: 'Fix verification failed — document left untouched',
-      }
+  // Post-mutation verification. The Lexical tree is mutated in place; a
+  // mis-aligned offset used to write garbage into the document and still report
+  // success: true. Re-extract from the mutated doc and refuse to persist unless
+  // the replacement really landed where it was supposed to.
+  const { fullText: verifyText } = extractAllTextFromDocWithSources(doc, contentField)
+  const written = verifyText.slice(appliedOffset, appliedOffset + replacement.length)
+  if (written !== replacement) {
+    logger?.warn(
+      `[spellcheck/fix] Verification failed at offset ${appliedOffset}: expected "${replacement}", got "${written}" — not saving`,
+    )
+    return {
+      success: false,
+      fixesApplied: 0,
+      original,
+      replacement,
+      error: 'Fix verification failed — document left untouched',
     }
   }
 
@@ -430,6 +313,7 @@ export async function applyFix(
     replacement,
     method,
     target: isPendingDraft ? 'draft' : 'published',
-    ...(appliedOffset !== null ? { appliedOffset, appliedLength } : {}),
+    appliedOffset,
+    appliedLength,
   }
 }

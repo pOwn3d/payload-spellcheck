@@ -81,11 +81,10 @@ Full release history: [CHANGELOG.md](CHANGELOG.md).
 - **Two-source dictionary** — static `customDictionary` from the config, merged with a
   `spellcheck-dictionary` collection editors manage from the dashboard (add, import, export, search,
   bulk delete), cached in memory for 5 minutes.
-- **Offset-based fixes** — a correction applied at the reported offset (or at the offset a drift
-  search recovered) is re-read from the mutated document and refused rather than persisted when the
-  replacement did not land where it should. The last-resort substring fallback carries no offset, so
-  that verification does not cover it. A pending draft is corrected as a draft, leaving the published
-  version untouched.
+- **Offset-based fixes** — a correction is applied at the reported offset, or where the same words
+  now sit in the same surroundings, never inside another word; otherwise it is refused and a new check
+  is needed. The result is re-read from the mutated document before saving. A pending draft is
+  corrected as a draft, leaving the published version untouched.
 - **i18n, sidebar only** — the editor sidebar field and the issue cards it renders follow Payload's
   active locale (French / English). The `/admin/spellcheck` dashboard is **not** translated: its
   labels are French, and the issue cards inside it fall back to their French strings.
@@ -537,13 +536,18 @@ LanguageTool is unreachable.
   "replacement": "un test",
   "offset": 42,
   "length": 8,
+  "context": "Ceci est une test.",
+  "contextOffset": 9,
   "field": "content"
 }
 ```
 
-`offset` and `length` target the correction precisely. The endpoint falls back to rewriting the
-first matching substring of the document when they are missing — and also when they are supplied but
-neither the exact offset nor the drift search finds `original` there. `field` is optional and may
+`offset` and `length` target the correction. `context` and `contextOffset` are those of the issue
+being fixed; send them. When `original` is no longer at `offset` (or no position is given), it is
+looked for elsewhere, but only where it is not part of a longer word and, with `context`, where its
+surroundings still read the same. Without `context` the closest whole-word occurrence is taken. When
+nothing qualifies the answer is `success: false` with `Could not locate the text to fix`, and the
+document is left as it is: check it again. `field` is optional and may
 only name the configured `contentField`; anything else answers `400`.
 
 `403` when the caller may not update the document. A document the caller may not read, or a field the
@@ -566,18 +570,14 @@ caller may not update, answers `success: false` and nothing changes.
 
 `target` says where the correction went: `draft` when the document had a pending draft — the
 published version is left untouched — `published` otherwise. `method` says how the text was located:
-`offset` (exact hit), `search` (offset drift recovered) or `legacy` (substring fallback).
+`offset` (exact hit) or `search` (found elsewhere).
 
-The `offset` and `search` paths are re-read from the mutated document before saving: when the
-replacement did not land at the applied offset, nothing is persisted and the response comes back with
-`success: false` and an `error`. The `legacy` path produces no coordinates, so that verification does
-not apply to it — it is saved on the strength of the substring match alone, and answers
-`success: true` with `method: 'legacy'` and no `appliedOffset`.
+The mutated document is re-read before saving: when the replacement did not land at the applied
+offset, nothing is persisted and the response comes back with `success: false` and an `error`.
 
 On success the endpoint also rewrites the stored `spellcheck-results` row: the corrected issue is
 dropped and the offsets of the remaining ones are shifted by the length difference, with no
-LanguageTool call. That re-alignment needs `appliedOffset`, which the legacy substring fallback does
-not produce.
+LanguageTool call.
 
 ### POST `/api/spellcheck/fix-all`
 
@@ -590,7 +590,7 @@ from the **last** offset to the first so a length-changing replacement never inv
 still to come. Issues carrying `source: 'claude'` are skipped: their `original`/`suggestion` pair
 comes from a model that has just read the document, so replaying them unattended would let content
 choose the string written into a published page. Apply those one by one from the dashboard.
-Strict mode: no fuzzy match, no substring fallback — an issue whose offset no longer matches its
+Strict mode: the words are never looked for elsewhere — an issue whose offset no longer matches its
 `original` is counted as `failed` rather than applied somewhere else. One re-check runs after the
 batch, but only when at least one fix was applied: a batch where everything failed answers
 `rechecked: false` and leaves the stored result as it was.

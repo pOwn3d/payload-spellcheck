@@ -2,7 +2,7 @@
  * Fix endpoint — apply a spelling correction at a precise offset in the document.
  *
  * POST /api/spellcheck/fix
- * Body: { id, collection, original, replacement, offset?, length?, field? }
+ * Body: { id, collection, original, replacement, offset?, length?, context?, contextOffset?, field? }
  * `field` may only name the configured content field.
  *
  * Delegates to fixCore.applyFix() for the actual fix logic.
@@ -26,13 +26,15 @@ export function createFixHandler(
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const body = await (req as any).json()
-      const { id, collection, original, replacement, offset, length, field } = body as {
+      const { id, collection, original, replacement, offset, length, context, contextOffset, field } = body as {
         id: string | number
         collection: string
         original: string
         replacement: string
         offset?: number
         length?: number
+        context?: string
+        contextOffset?: number
         field?: string
       }
 
@@ -64,7 +66,7 @@ export function createFixHandler(
 
       const result = await applyFix(
         req.payload,
-        { id, collection, original, replacement, offset, length },
+        { id, collection, original, replacement, offset, length, context, contextOffset },
         pluginConfig,
         req.payload.logger,
         req,

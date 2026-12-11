@@ -5,24 +5,7 @@
  */
 
 import type { SpellCheckIssue } from '../types.js'
-
-const WORD_CHARACTER = /[\p{L}\p{N}]/u
-/** Scripts that put no space between words, so any position may start one */
-const UNSPACED_SCRIPT =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u
-
-/** Models often straighten apostrophes. One character for one: offsets hold. */
-const comparable = (value: string) => value.replace(/[\u2018\u2019\u02BC]/g, "'")
-
-/** Does `needle` sit at `at` without cutting into a longer word? */
-function isWholeAt(text: string, needle: string, at: number): boolean {
-  const spaced = (c: string) => WORD_CHARACTER.test(c) && !UNSPACED_SCRIPT.test(c)
-  const joins = (a: string, b: string) => spaced(a) && spaced(b)
-  return (
-    !joins(text.charAt(at - 1), needle.charAt(0)) &&
-    !joins(needle.charAt(needle.length - 1), text.charAt(at + needle.length))
-  )
-}
+import { isWholeAt, straightApostrophes } from '../engine/wordMatch.js'
 
 /**
  * Keep the remarks that still apply to `text`: one with a position follows its
@@ -31,18 +14,18 @@ function isWholeAt(text: string, needle: string, at: number): boolean {
  */
 export function carryAiRemarks(previous: SpellCheckIssue[], text: string): SpellCheckIssue[] {
   const kept: SpellCheckIssue[] = []
-  const haystack = comparable(text)
+  const haystack = straightApostrophes(text)
 
   for (const issue of previous) {
     if (issue.source !== 'claude') continue
 
     if (!issue.length) {
-      if (issue.context && haystack.includes(comparable(issue.context))) kept.push(issue)
+      if (issue.context && haystack.includes(straightApostrophes(issue.context))) kept.push(issue)
       continue
     }
 
     let best = -1
-    const needle = comparable(issue.original)
+    const needle = straightApostrophes(issue.original)
     for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
       if (!isWholeAt(haystack, needle, at)) continue
       if (best < 0 || Math.abs(at - issue.offset) < Math.abs(best - issue.offset)) best = at

@@ -19,6 +19,10 @@ No schema change: nothing to migrate.
 
 ### Fixed
 
+- **A correction never lands inside another word.** When the flagged words moved, they are only
+  corrected where they read as in the original alert; otherwise `/fix` answers `success: false` and
+  the document is untouched. The `legacy` substring fallback and `method: 'legacy'` are gone. API
+  callers should send the `context` and `contextOffset` of the issue.
 - **`en`, `de` and `pt` now check spelling.** They are sent to LanguageTool as `en-US`, `de-DE` and
   `pt-PT`; an explicit variant is kept.
 - **Regional codes are read by their language.** `en-US` gets the English readability formula, and
