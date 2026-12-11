@@ -209,6 +209,12 @@ describe('relationships populated inside a block', () => {
     expect(extractAllTextFromDoc(withRef(other))).toBe('Titre\napres fautte\nAccroche')
   })
 
+  it('skips a populated document of a collection without timestamps', () => {
+    const bare = { id: 3, title: 'SANS horodatage' }
+
+    expect(extractAllTextFromDoc(withRef(bare))).toBe(extractAllTextFromDoc(withRef(3)))
+  })
+
   it('still reads array rows, which carry an id but are no document', () => {
     const doc = { id: 1, layout: [{ blockType: 'list', columns: [{ id: 'c1', heading: 'Une colonne' }] }] }
 

@@ -112,6 +112,11 @@ type BlockContent =
   | { lexical: LexicalNode }
   | { parent: Record<string, unknown>; key: string; value: string }
 
+function isPopulatedDocument(record: Record<string, unknown>): boolean {
+  if (typeof record.id === 'number') return true
+  return 'id' in record && ('createdAt' in record || 'updatedAt' in record)
+}
+
 /**
  * Visit the rich text and plain text fields of a block structure, nested arrays
  * and objects included. Shared by layout blocks and blocks inside rich text.
@@ -137,8 +142,9 @@ function walkBlock(
 
   // A relationship or upload populated by the read (depth > 0) is another
   // document: its text is not part of this one, and a depth 0 read has only its
-  // id there. Array rows and blocks carry an id too, but no timestamp.
-  if (depth > 0 && 'id' in record && ('createdAt' in record || 'updatedAt' in record)) return
+  // id there. Array rows and blocks carry an id too, but a string one and no
+  // timestamp. The numeric id catches collections with `timestamps: false`.
+  if (depth > 0 && isPopulatedDocument(record)) return
 
   for (const [key, value] of Object.entries(record)) {
     if (SKIP_KEYS.has(key)) continue
